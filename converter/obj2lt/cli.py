@@ -9,9 +9,9 @@ from pathlib import Path
 import numpy as np
 
 from . import GRID
-from .colorize import reduce_colors, sample_colors
+from .colorize import fill_interior, reduce_colors, sample_colors, segment_colors
 from .ltmodel import DEFAULT_BLOCK, DEFAULT_META, LtModel
-from .merge import greedy_boxes, tiles_per_block
+from .merge import minimize_tiles, tiles_per_block
 from .preview import render
 from .voxelize import load_mesh, voxelize
 
@@ -71,6 +71,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="reduce to this many median-cut palette colours instead of using --quantize",
     )
     convert.add_argument(
+        "--merge-tolerance",
+        type=float,
+        default=12.0,
+        help="flatten connected regions whose colour varies by less than this (RGB "
+        "distance) into one colour. The main tile-count lever; 0 disables (default: 12)",
+    )
+    convert.add_argument(
         "--dither",
         action="store_true",
         help="Floyd-Steinberg error diffusion; keeps texture detail a flat palette bands "
@@ -105,14 +112,16 @@ def cmd_convert(args: argparse.Namespace) -> int:
     voxels = voxelize(mesh, height_blocks=args.height, pitch=args.pitch, solid=args.solid)
 
     rgb = sample_colors(voxels, default=args.color)
-    colors = reduce_colors(
+    rgb = segment_colors(rgb, voxels.indices[voxels.surface], tolerance=args.merge_tolerance)
+    surface_colors = reduce_colors(
         rgb,
-        voxels.indices,
+        voxels.indices[voxels.surface],
         levels=args.quantize,
         colors=args.colors,
         use_dither=args.dither,
     )
-    boxes = greedy_boxes(voxels.indices, colors, pitch=voxels.pitch)
+    colors = fill_interior(surface_colors, voxels)
+    boxes = minimize_tiles(voxels.indices, colors, pitch=voxels.pitch)
 
     model = LtModel(
         name=args.name or args.model.stem,
@@ -132,7 +141,8 @@ def cmd_convert(args: argparse.Namespace) -> int:
     if per_block[0] > WARN_TILES_PER_BLOCK:
         print(
             f"  WARNING: {per_block[0]} tiles in one block will hurt framerate."
-            f" Consider --pitch {args.pitch + 1} or a lower --quantize.",
+            f" Raise --merge-tolerance (currently {args.merge_tolerance:g}) before reaching"
+            f" for --pitch {args.pitch + 1}; it costs far less detail per tile saved.",
             file=sys.stderr,
         )
 

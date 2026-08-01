@@ -40,7 +40,11 @@ def _vertex_colors(mesh: trimesh.Trimesh) -> np.ndarray | None:
 
 
 def sample_colors(model: VoxelModel, default: tuple[int, int, int] | None = None) -> np.ndarray:
-    """Return the raw (N, 3) uint8 colour of every voxel in ``model``.
+    """Return the raw uint8 colour of every *surface* voxel in ``model``.
+
+    The result has one row per ``model.surface`` voxel, in the order they appear in
+    ``model.indices``. Interior voxels are skipped entirely — they are invisible, and the
+    nearest-surface query is the most expensive step in the pipeline.
 
     Each voxel centre is projected to its nearest point on the mesh surface, then the
     hit triangle's vertex colours are barycentrically interpolated.
@@ -51,7 +55,7 @@ def sample_colors(model: VoxelModel, default: tuple[int, int, int] | None = None
     question as "has colours worth sampling". Models with actual per-vertex or textured
     colour ignore ``default``.
     """
-    n = len(model.indices)
+    n = int(model.surface.sum())
     vcolors = _vertex_colors(model.mesh)
     flat = vcolors is None or len(np.unique(vcolors, axis=0)) <= 1
 
@@ -61,7 +65,7 @@ def sample_colors(model: VoxelModel, default: tuple[int, int, int] | None = None
         return np.tile(np.array(default, dtype=np.uint8), (n, 1))
 
     query = trimesh.proximity.ProximityQuery(model.mesh)
-    closest, _distance, triangle_id = query.on_surface(model.centers)
+    closest, _distance, triangle_id = query.on_surface(model.centers[model.surface])
 
     triangles = model.mesh.triangles[triangle_id]
     bary = trimesh.triangles.points_to_barycentric(triangles, closest)
@@ -234,3 +238,88 @@ def reduce_colors(
         reduced = quantize_levels(rgb, levels)
 
     return pack_rgb(reduced)
+
+
+def segment_colors(rgb: np.ndarray, indices: np.ndarray, tolerance: float) -> np.ndarray:
+    """Flatten the colour field into large connected regions of one colour each.
+
+    This is the single biggest lever on tile count, and it is worth understanding why.
+    Merging is defeated by speckle, not by the number of distinct colours: on a textured
+    surface almost every voxel differs slightly from its neighbours, so runs never form
+    and the tile count approaches the voxel count. The jade dragon needs 2392 tiles in one
+    flat colour but 10048 at a 24-entry palette — colour detail costs 4x more than the
+    geometry does. Shrinking the palette barely helps, because the speckle just moves
+    between fewer entries.
+
+    So instead of quantizing each voxel independently, grow connected regions: seed at a
+    voxel and flood outward through face neighbours, taking any whose colour is within
+    ``tolerance`` (Euclidean RGB distance) of the region's running mean, then paint the
+    whole region its mean colour. Regions come out large and merge well by construction,
+    while real colour boundaries stop the flood and survive.
+    """
+    if tolerance <= 0:
+        return rgb
+
+    shape = tuple(indices.max(axis=0) + 1)
+    slot = np.full(shape, -1, dtype=np.int64)
+    slot[tuple(indices.T)] = np.arange(len(indices))
+
+    values = rgb.astype(np.float64)
+    out = np.empty_like(rgb)
+    visited = np.zeros(len(indices), dtype=bool)
+    limit_x, limit_y, limit_z = shape
+
+    # Scan order rather than anything cleverer: it grows regions along one axis first,
+    # which is exactly the shape the greedy mesher then collapses into single boxes.
+    for seed in np.lexsort((indices[:, 2], indices[:, 1], indices[:, 0])):
+        if visited[seed]:
+            continue
+
+        visited[seed] = True
+        members = [seed]
+        queue = [seed]
+        total = values[seed].copy()
+        count = 1
+
+        while queue:
+            current = queue.pop()
+            x, y, z = (int(v) for v in indices[current])
+
+            for dx, dy, dz in ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)):
+                nx, ny, nz = x + dx, y + dy, z + dz
+                if not (0 <= nx < limit_x and 0 <= ny < limit_y and 0 <= nz < limit_z):
+                    continue
+
+                neighbour = slot[nx, ny, nz]
+                if neighbour < 0 or visited[neighbour]:
+                    continue
+                if np.linalg.norm(values[neighbour] - total / count) > tolerance:
+                    continue
+
+                visited[neighbour] = True
+                members.append(neighbour)
+                queue.append(neighbour)
+                total += values[neighbour]
+                count += 1
+
+        out[members] = np.rint(total / count).astype(np.uint8)
+
+    return out
+
+
+def fill_interior(surface_colors: np.ndarray, model: VoxelModel) -> np.ndarray:
+    """Expand surface-only packed colours to every voxel, flat-filling the interior.
+
+    The interior takes the single most common surface colour. Any constant would do
+    visually, since none of it is ever seen, but matching the dominant surface colour
+    lets interior boxes merge straight through into the shell wherever they touch.
+    """
+    if model.surface.all():
+        return surface_colors
+
+    colors = np.empty(len(model.indices), dtype=np.int64)
+    colors[model.surface] = surface_colors
+
+    values, counts = np.unique(surface_colors, return_counts=True)
+    colors[~model.surface] = values[counts.argmax()]
+    return colors

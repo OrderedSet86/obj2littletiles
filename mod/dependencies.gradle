@@ -39,4 +39,9 @@ dependencies {
 
     // LittleTiles' own api() dependency; needed for its classes to resolve.
     devOnlyNonPublishable("com.github.GTNewHorizons:ModularUI2:2.3.74-1.7.10:dev")
+
+    // The renderer this actually ships against. Present at runtime so runClient exercises
+    // LittleTiles' Angelica path rather than vanilla's, which is where tile-heavy models
+    // will succeed or fail in practice.
+    devOnlyNonPublishable("com.github.GTNewHorizons:Angelica:2.1.49:dev")
 }

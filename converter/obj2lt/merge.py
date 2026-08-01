@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+from itertools import permutations
+
 import numpy as np
+
+from . import GRID
 
 EMPTY = -2
 """Grid sentinel for "no voxel here". -1 is a real value (UNCOLORED), so it can't be used."""
@@ -64,6 +68,64 @@ def greedy_boxes(indices: np.ndarray, colors: np.ndarray, pitch: int = 1) -> np.
         boxes.append((x, y, z, x2 + 1, y2 + 1, z2 + 1, color))
 
     out = np.array(boxes, dtype=np.int64)
+    out[:, :6] *= pitch
+    return out
+
+
+def _boxes_in_order(indices: np.ndarray, colors: np.ndarray, order: tuple[int, int, int]) -> np.ndarray:
+    """Run the greedy mesher with the axes permuted, then map the result back.
+
+    The mesher grows along its last axis first, so the axis order decides which runs get
+    priority. Permuting the input and un-permuting the output reuses one implementation
+    for all six orders.
+    """
+    boxes = greedy_boxes(indices[:, list(order)], colors)
+
+    out = np.empty_like(boxes)
+    for position, axis in enumerate(order):
+        out[:, axis] = boxes[:, position]
+        out[:, 3 + axis] = boxes[:, 3 + position]
+    out[:, 6] = boxes[:, 6]
+    return out
+
+
+def best_boxes(indices: np.ndarray, colors: np.ndarray) -> np.ndarray:
+    """Mesh with all six axis orders and keep whichever produced fewest boxes.
+
+    Which order wins depends on whether a region is dominated by horizontal or vertical
+    structure, so there is no good fixed choice. The regions are small enough that trying
+    all six costs little.
+    """
+    return min((_boxes_in_order(indices, colors, order) for order in permutations(range(3))), key=len)
+
+
+def minimize_tiles(indices: np.ndarray, colors: np.ndarray, pitch: int = 1) -> np.ndarray:
+    """Mesh for the fewest *tiles*, which is not the same as the fewest boxes.
+
+    A box spanning several blocks is split at block boundaries by LittleTiles, costing one
+    tile per block it touches, so a globally minimal box set can still be a poor tile set.
+    Clipping to block cells first and meshing each independently makes the box count and
+    the tile count the same number, which is the one that actually drives render cost.
+    """
+    cells_per_block = GRID // pitch
+    if GRID % pitch:
+        raise ValueError(f"pitch {pitch} does not divide the {GRID}-unit block grid")
+
+    block_of = indices // cells_per_block
+    keys = (block_of[:, 0].astype(np.int64) << 42) | (block_of[:, 1].astype(np.int64) << 21) | block_of[:, 2]
+
+    pieces = []
+    for key in np.unique(keys):
+        member = keys == key
+        local = indices[member]
+        origin = local.min(axis=0)
+
+        boxes = best_boxes(local - origin, colors[member])
+        boxes[:, :3] += origin
+        boxes[:, 3:6] += origin
+        pieces.append(boxes)
+
+    out = np.concatenate(pieces)
     out[:, :6] *= pitch
     return out
 

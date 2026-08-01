@@ -21,6 +21,7 @@ class VoxelModel:
 
     indices: np.ndarray  # (N, 3) int
     centers: np.ndarray  # (N, 3) float, LittleTiles units
+    surface: np.ndarray  # (N,) bool — False for voxels only present because of --solid
     pitch: int
     mesh: trimesh.Trimesh
 
@@ -118,14 +119,36 @@ def voxelize(
     mesh.apply_translation(-mesh.bounds[0])
 
     grid = mesh.voxelized(pitch=float(pitch))
-    if solid:
-        grid = grid.fill()
-
-    indices = np.asarray(grid.sparse_indices, dtype=np.int64)
-    if indices.size == 0:
+    shell = np.asarray(grid.sparse_indices, dtype=np.int64)
+    if shell.size == 0:
         raise ValueError("voxelization produced no cells; try a larger --height")
 
-    centers = np.asarray(grid.indices_to_points(indices), dtype=np.float64)
-    indices = indices - indices.min(axis=0)
+    if solid:
+        grid = grid.fill()
+        indices = np.asarray(grid.sparse_indices, dtype=np.int64)
+    else:
+        indices = shell
 
-    return VoxelModel(indices=indices, centers=centers, pitch=pitch, mesh=mesh)
+    centers = np.asarray(grid.indices_to_points(indices), dtype=np.float64)
+
+    # Knowing which voxels are interior is what makes --solid cheap: they need no colour
+    # sampling, and giving them one flat colour lets the mesher collapse them into a
+    # handful of big boxes instead of following the surface's colour detail inwards.
+    surface = np.ones(len(indices), dtype=bool)
+    if solid:
+        low = np.minimum(indices.min(axis=0), shell.min(axis=0))
+        span = np.maximum(indices.max(axis=0), shell.max(axis=0)) - low + 1
+        surface = np.isin(_pack(indices - low, span), _pack(shell - low, span))
+
+    return VoxelModel(
+        indices=indices - indices.min(axis=0),
+        centers=centers,
+        surface=surface,
+        pitch=pitch,
+        mesh=mesh,
+    )
+
+
+def _pack(indices: np.ndarray, span: np.ndarray) -> np.ndarray:
+    """Fold 3D indices into one integer per voxel, for fast set membership."""
+    return (indices[:, 0] * span[1] + indices[:, 1]) * span[2] + indices[:, 2]

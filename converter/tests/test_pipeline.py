@@ -7,18 +7,18 @@ failure modes that every other test happily passes.
 import numpy as np
 
 from obj2lt import GRID
-from obj2lt.colorize import reduce_colors, sample_colors
-from obj2lt.merge import expand_boxes, greedy_boxes
+from obj2lt.colorize import fill_interior, reduce_colors, sample_colors, segment_colors
+from obj2lt.merge import expand_boxes, greedy_boxes, minimize_tiles, tiles_per_block
 from obj2lt.preview import VIEWS, silhouette
 from obj2lt.voxelize import load_mesh, voxelize
 
 
-def convert(path, height, **kwargs):
-    mesh = load_mesh(path)
-    voxels = voxelize(mesh, height_blocks=height, **kwargs)
-    rgb = sample_colors(voxels)
-    colors = reduce_colors(rgb, voxels.indices, levels=kwargs.get("levels", 32))
-    return voxels, greedy_boxes(voxels.indices, colors, pitch=voxels.pitch)
+def convert(path, height, levels=32, **kwargs):
+    """The same sequence cmd_convert runs, so the tests exercise the real pipeline."""
+    voxels = voxelize(load_mesh(path), height_blocks=height, **kwargs)
+    surface = reduce_colors(sample_colors(voxels), voxels.indices[voxels.surface], levels=levels)
+    colors = fill_interior(surface, voxels)
+    return voxels, minimize_tiles(voxels.indices, colors, pitch=voxels.pitch)
 
 
 def test_height_is_exact(box_obj):
@@ -73,9 +73,33 @@ def test_boxes_cover_the_source_mesh_silhouette(sphere_obj):
 
 def test_merge_of_a_real_model_is_lossless(sphere_obj):
     voxels, boxes = convert(sphere_obj, 2)
-    colors = reduce_colors(sample_colors(voxels), voxels.indices, levels=32)
+    surface = reduce_colors(sample_colors(voxels), voxels.indices[voxels.surface], levels=32)
+    colors = fill_interior(surface, voxels)
     expected = {tuple(int(v) for v in idx): int(c) for idx, c in zip(voxels.indices, colors)}
     assert expand_boxes(boxes) == expected
+
+
+def test_solid_interior_is_one_flat_colour(sphere_obj):
+    """The interior is never seen, so it must not carry colour detail that would stop it
+    collapsing into a few big boxes."""
+    voxels = voxelize(load_mesh(sphere_obj), height_blocks=3, solid=True)
+    assert not voxels.surface.all()
+
+    surface = reduce_colors(sample_colors(voxels), voxels.indices[voxels.surface], levels=32)
+    colors = fill_interior(surface, voxels)
+    assert len(np.unique(colors[~voxels.surface])) == 1
+
+
+def test_per_block_meshing_beats_global_merging(sphere_obj):
+    """minimize_tiles optimises tiles; greedy_boxes optimises boxes. Only the first is
+    the number that drives render cost, and it should win on it."""
+    voxels, _ = convert(sphere_obj, 4)
+    surface = reduce_colors(sample_colors(voxels), voxels.indices[voxels.surface], levels=32)
+    colors = fill_interior(surface, voxels)
+
+    global_tiles = tiles_per_block(greedy_boxes(voxels.indices, colors, pitch=voxels.pitch)).sum()
+    per_block_tiles = len(minimize_tiles(voxels.indices, colors, pitch=voxels.pitch))
+    assert per_block_tiles <= global_tiles
 
 
 def test_quantization_reduces_tile_count(sphere_obj):
@@ -171,3 +195,39 @@ def test_rotate_is_applied_after_up_correction(box_obj):
     and a further 90 degrees about X brings it back to (1,2,0.5)."""
     both = load_mesh(box_obj, up="z", rotate=(90, 0, 0)).extents
     np.testing.assert_allclose(both, (1.0, 2.0, 0.5), atol=1e-6)
+
+
+def test_segmentation_cuts_tiles_without_changing_geometry(sphere_obj):
+    """Region growing is the main tile-count lever, so it has to actually reduce tiles —
+    and it must only change colours, never which voxels are filled."""
+    voxels = voxelize(load_mesh(sphere_obj), height_blocks=4)
+    rgb = sample_colors(voxels)
+
+    def tiles(tolerance):
+        segmented = segment_colors(rgb, voxels.indices, tolerance=tolerance)
+        colors = fill_interior(reduce_colors(segmented, voxels.indices, levels=32), voxels)
+        return minimize_tiles(voxels.indices, colors, pitch=voxels.pitch)
+
+    plain = tiles(0)
+    merged = tiles(30)
+    assert len(merged) < len(plain)
+
+    # Same occupied voxels, only recoloured.
+    assert set(expand_boxes(merged)) == set(expand_boxes(plain))
+
+
+def test_segmentation_respects_its_tolerance(sphere_obj):
+    """A hard colour boundary must stop the flood, or the model would wash out."""
+    voxels = voxelize(load_mesh(sphere_obj), height_blocks=2)
+    n = len(voxels.indices)
+
+    # Two clearly distinct colours, split by position.
+    rgb = np.where(
+        (voxels.indices[:, 1] < voxels.indices[:, 1].max() // 2)[:, None],
+        np.array([255, 0, 0], np.uint8),
+        np.array([0, 0, 255], np.uint8),
+    ).astype(np.uint8)
+
+    segmented = segment_colors(rgb, voxels.indices, tolerance=30)
+    assert len(np.unique(segmented, axis=0)) == 2
+    assert n == len(segmented)

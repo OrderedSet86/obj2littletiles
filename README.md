@@ -44,6 +44,7 @@ Useful flags:
 | `--pitch N` | Coarsen resolution: 1 = 1/16 block, 2 = 1/8, ... The main tile-count lever. |
 | `--quantize N` | Colour levels per channel (default 32). Lower merges more aggressively. |
 | `--colors N` | Reduce to an N-entry median-cut palette instead of `--quantize`. |
+| `--merge-tolerance N` | Flatten connected regions varying by less than N (RGB distance) into one colour. The main tile-count lever; default 12, 0 disables. |
 | `--dither` | Floyd–Steinberg error diffusion in 3D. See the note below. |
 | `--color R,G,B` | Flat colour for models with no colour variation. Ignored if the model is really coloured. |
 | `--rotate X,Y,Z` | Extra degrees applied after `--up`, e.g. `90,0,0` to stand up a face-down export. |
@@ -130,10 +131,37 @@ truncating offset path.
 Tile count, not file size, is the real constraint: every tile becomes six quads in the
 chunk mesh. The converter reports the worst-loaded block and warns past 400 tiles in one.
 
-Counter-intuitive but worth knowing: **a solid single-colour model is cheaper than a
-textured shell.** Greedy meshing collapses uniform interiors into a handful of huge slabs,
-while colour boundaries fragment every run on a shell. If a conversion is too heavy, lower
-`--quantize` before reaching for `--pitch`.
+**Colour detail costs far more than geometry does.** The jade dragon at 10 blocks tall
+needs 2392 tiles in one flat colour, but 10048 with a 24-entry palette — 4x more. On a
+textured surface almost every voxel differs slightly from its neighbours, so runs never
+form and the tile count approaches the voxel count. Shrinking the palette barely helps,
+because the speckle just redistributes between fewer entries.
+
+`--merge-tolerance` is therefore the lever that matters. It grows connected regions whose
+colour stays within the given RGB distance and flattens each to its mean, which creates
+large uniform runs the mesher can collapse while leaving real colour boundaries intact:
+
+| `--merge-tolerance` | tiles | worst block |
+| --- | --- | --- |
+| 0 (off) | 10254 | 1250 |
+| 12 (default) | 6458 | 797 |
+| 20 | 4860 | 574 |
+| 30 | 3591 | 375 |
+| 45 | 2676 | 291 |
+
+Around 20 the marbling still reads clearly; by 45 it has visibly flattened. Raise it before
+reaching for `--pitch`, which throws away shape as well as colour.
+
+`--solid` is worth trying too, but only on chunky shapes. A hollow cube needs at least six
+slabs while a solid one is a single box, so solid wins by 3x there. On a slender model
+there is barely any interior to collapse and it comes out slightly *worse* than a shell —
+the dragon is 1845 tiles solid vs 2392 hollow in one colour, but 10698 vs 10048 at 24
+colours, because the surface detail dominates either way. Measure, don't assume.
+
+Rotating at place time (`ry=` and friends) costs a few percent, because the per-block
+optimisation is done at conversion time and a rotated model straddles block boundaries
+differently. If a model always wants the same orientation, use the converter's `--rotate`
+instead: it re-voxelizes and so re-optimises.
 
 ## A note on dithering
 
