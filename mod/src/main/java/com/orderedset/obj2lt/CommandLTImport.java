@@ -17,6 +17,7 @@ import net.minecraft.util.EnumChatFormatting;
 import net.minecraft.util.MovingObjectPosition;
 import net.minecraft.util.Vec3;
 import net.minecraft.world.World;
+import net.minecraftforge.common.util.ForgeDirection;
 
 import com.creativemd.littletiles.LittleTiles;
 import com.creativemd.littletiles.common.tileentity.TileEntityLittleTiles;
@@ -107,7 +108,7 @@ public class CommandLTImport extends CommandBase {
         if (args.length >= 5) {
             origin = new int[] { parseInt(sender, args[2]), parseInt(sender, args[3]), parseInt(sender, args[4]) };
         } else {
-            origin = lookingAt(sender);
+            origin = placementOrigin(sender);
             if (origin == null) {
                 error(sender, "Look at a block within " + (int) REACH + " blocks, or pass explicit x y z.");
                 return;
@@ -399,7 +400,7 @@ public class CommandLTImport extends CommandBase {
 
         IInventory target = null;
         if (toChest) {
-            int[] pos = lookingAt(sender);
+            int[] pos = lookingAtBlock(sender);
             TileEntity te = pos == null ? null : player.worldObj.getTileEntity(pos[0], pos[1], pos[2]);
             if (!(te instanceof IInventory)) {
                 error(sender, "Look at a chest or other container first.");
@@ -446,7 +447,7 @@ public class CommandLTImport extends CommandBase {
     }
 
     /** Server-side raytrace to whatever block the sender is looking at. */
-    private int[] lookingAt(ICommandSender sender) {
+    private MovingObjectPosition lookingAt(ICommandSender sender) {
         if (!(sender instanceof EntityPlayerMP)) return null;
         EntityPlayerMP player = (EntityPlayerMP) sender;
 
@@ -456,7 +457,35 @@ public class CommandLTImport extends CommandBase {
 
         MovingObjectPosition hit = player.worldObj.rayTraceBlocks(eye, end);
         if (hit == null || hit.typeOfHit != MovingObjectPosition.MovingObjectType.BLOCK) return null;
-        return new int[] { hit.blockX, hit.blockY, hit.blockZ };
+        return hit;
+    }
+
+    /** The block a container the sender is aiming at occupies. */
+    private int[] lookingAtBlock(ICommandSender sender) {
+        MovingObjectPosition hit = lookingAt(sender);
+        return hit == null ? null : new int[] { hit.blockX, hit.blockY, hit.blockZ };
+    }
+
+    /**
+     * Where the model's 0,0,0 corner should land.
+     *
+     * Offset by the hit face's normal, matching how right-clicking a block places against
+     * it rather than inside it — aim at the ground and the model sits on top, aim at a
+     * wall and it sits in front. Replaceable targets (air, tall grass, snow layers) are
+     * used as-is, since there is nothing to sit on top of.
+     */
+    private int[] placementOrigin(ICommandSender sender) {
+        MovingObjectPosition hit = lookingAt(sender);
+        if (hit == null) return null;
+
+        World world = sender.getEntityWorld();
+        Block target = world.getBlock(hit.blockX, hit.blockY, hit.blockZ);
+        if (target != null && target.isReplaceable(world, hit.blockX, hit.blockY, hit.blockZ)) {
+            return new int[] { hit.blockX, hit.blockY, hit.blockZ };
+        }
+
+        ForgeDirection face = ForgeDirection.getOrientation(hit.sideHit);
+        return new int[] { hit.blockX + face.offsetX, hit.blockY + face.offsetY, hit.blockZ + face.offsetZ };
     }
 
     private void info(ICommandSender sender, String message) {

@@ -65,6 +65,12 @@ Drop the `.ltmodel` into `<instance>/config/obj2littletiles/`, then in game:
 
 The model's **minimum corner** lands on the origin block, extending +X/+Y/+Z from there.
 
+For `place` without explicit coordinates, the origin is the block *against* the face you
+are aiming at, the same way right-clicking places a block — aim at the ground and the
+model sits on top of it, aim at a wall and it sits in front. Aiming at something
+replaceable (air, tall grass, a snow layer) uses that block directly. Pass explicit
+`x y z` when you want the corner at an exact spot.
+
 **`place` is the path to prefer.** It writes tiles directly server-side, so it works at
 any model size.
 
