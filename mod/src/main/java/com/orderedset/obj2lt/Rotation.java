@@ -24,6 +24,32 @@ public class Rotation {
         return new Rotation(turns(degreesX, "rx"), turns(degreesY, "ry"), turns(degreesZ, "rz"));
     }
 
+    /**
+     * Build from arbitrary degrees, snapping each axis to the nearest quarter turn.
+     *
+     * For manifests generated from a real engine's transforms, where angles are whatever
+     * they happen to be. Snapping is not a loss worth avoiding: boxes are axis-aligned
+     * integers on a 1/16 grid, so an off-axis rotation would have to re-voxelize to avoid
+     * tearing the model into gaps and overlaps.
+     */
+    public static Rotation snapped(double degreesX, double degreesY, double degreesZ) {
+        return new Rotation(snapTurns(degreesX), snapTurns(degreesY), snapTurns(degreesZ));
+    }
+
+    /** Largest angle in degrees that snapping can move any axis. */
+    public static double snapError(double degreesX, double degreesY, double degreesZ) {
+        return Math.max(axisError(degreesX), Math.max(axisError(degreesY), axisError(degreesZ)));
+    }
+
+    private static double axisError(double degrees) {
+        double remainder = Math.abs(degrees - Math.round(degrees / 90.0) * 90.0);
+        return remainder;
+    }
+
+    private static int snapTurns(double degrees) {
+        return (int) (((Math.round(degrees / 90.0) % 4) + 4) % 4);
+    }
+
     private static int turns(int degrees, String name) {
         if (degrees % 90 != 0) {
             throw new IllegalArgumentException(name + " must be a multiple of 90, got " + degrees);

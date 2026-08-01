@@ -162,6 +162,12 @@ Manifest coordinates are **absolute** and ignore where you are standing, because
 layout belongs to the manifest. `at=` and `origin=here` shift the scene as a unit, which is
 what you want when an extractor's coordinates are in the source game's world space.
 
+Manifest rotations may be **any angle** and are snapped to the nearest quarter turn, with a
+report of how far anything had to move. Snapping is not a loss worth avoiding: boxes are
+axis-aligned integers on a 1/16 grid, so an off-axis rotation would have to re-voxelize to
+avoid tearing the model. If a particular piece needs a true off-axis angle, bake it in at
+conversion time with the converter's `--rotate` and emit it as its own model.
+
 It dry-runs unless you add `go`, because a scene manifest can easily describe more tiles
 than a world will render and every placement is a destructive edit. The dry run reports
 the total tile count, how many distinct model files are involved, and names any that are

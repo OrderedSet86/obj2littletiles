@@ -17,10 +17,13 @@ import java.util.List;
  * </pre>
  *
  * Blank lines and lines starting with {@code #} are ignored. Coordinates are the block
- * the model's minimum corner lands on, matching {@code /ltimport place}. Rotations are
- * whole quarter turns and default to none — the automatic player-facing yaw is
- * deliberately not applied here, since a scene's orientation comes from the manifest
- * rather than from where the player happens to stand.
+ * the model's minimum corner lands on, matching {@code /ltimport place}.
+ *
+ * Rotations may be any angle and are snapped to the nearest quarter turn, so a manifest
+ * generated from a real engine's transforms can be used as-is; how far anything had to
+ * move is reported. The automatic player-facing yaw is deliberately not applied here,
+ * since a scene's orientation comes from the manifest rather than from where the player
+ * happens to stand.
  */
 public class Manifest {
 
@@ -43,8 +46,15 @@ public class Manifest {
         }
     }
 
+    /** Snapping below this is not worth mentioning; it is just float noise. */
+    private static final double SNAP_WARN_DEGREES = 1.0;
+
     public final List<Entry> entries = new ArrayList<Entry>();
     public final List<String> problems = new ArrayList<String>();
+
+    /** How many entries had a rotation snapped to a quarter turn, and by how much. */
+    public int snapped;
+    public double worstSnap;
 
     public static Manifest read(String name) throws IOException {
         if (name.contains("/") || name.contains("\\") || name.contains("..")) {
@@ -72,12 +82,23 @@ public class Manifest {
                 }
 
                 try {
-                    Rotation rotation = fields.length >= 7
-                        ? Rotation.ofDegrees(
-                            Integer.parseInt(fields[4]),
-                            Integer.parseInt(fields[5]),
-                            Integer.parseInt(fields[6]))
-                        : Rotation.NONE;
+                    Rotation rotation = Rotation.NONE;
+                    if (fields.length >= 7) {
+                        double rx = Double.parseDouble(fields[4]);
+                        double ry = Double.parseDouble(fields[5]);
+                        double rz = Double.parseDouble(fields[6]);
+
+                        // Snap rather than reject: manifests generated from a real engine's
+                        // transforms carry whatever angles the scene had, and an off-axis
+                        // rotation cannot be represented on the 1/16 grid anyway.
+                        rotation = Rotation.snapped(rx, ry, rz);
+
+                        double error = Rotation.snapError(rx, ry, rz);
+                        if (error > SNAP_WARN_DEGREES) {
+                            manifest.snapped++;
+                            manifest.worstSnap = Math.max(manifest.worstSnap, error);
+                        }
+                    }
 
                     manifest.entries.add(
                         new Entry(

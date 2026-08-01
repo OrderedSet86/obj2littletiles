@@ -262,6 +262,14 @@ public class CommandLTImport extends CommandBase {
         for (String problem : manifest.problems) {
             warn(sender, "manifest " + problem);
         }
+        if (manifest.snapped > 0) {
+            warn(
+                sender,
+                String.format(
+                    "%d rotation(s) snapped to quarter turns, worst by %.1f degrees.",
+                    manifest.snapped,
+                    manifest.worstSnap));
+        }
 
         World world = sender.getEntityWorld();
         Map<String, ModelFile> cache = new HashMap<String, ModelFile>();
