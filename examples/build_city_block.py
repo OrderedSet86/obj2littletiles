@@ -17,6 +17,18 @@ pile them on top of each other, since their intra-cell offset is exactly what is
 Largest cluster per cell is the representative, being the one most likely to be the
 block's actual architecture rather than a detail pass.
 
+Two things worth knowing about the result:
+
+The district is authored **off-grid**. Fitting a principal axis to the ground footprint of
+the ten largest clusters here gives a median of 48.8 degrees away from the world axes, so
+the buildings come out diagonal and their walls staircase. Passing the measured angle to
+the converter's --rotate axis-aligns a cluster, which both looks right and merges better —
+one test cluster went from 40402 to 32665 tiles, 19% fewer.
+
+These clusters cannot currently be located on the game map. map02_placements.csv has
+446646 rows but only 802 distinct positions, up to 29843 instances sharing one: it stores
+BVH region bounds, not placements. Every cluster in this patch resolves to the same node.
+
   build_city_block.py --cells 22,28 24,30 -o out/ --scale 1.0
 """
 
