@@ -1,7 +1,9 @@
 package com.orderedset.obj2lt;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import net.minecraft.block.Block;
 import net.minecraft.command.CommandBase;
@@ -18,8 +20,12 @@ import net.minecraft.world.World;
 
 import com.creativemd.littletiles.LittleTiles;
 import com.creativemd.littletiles.common.tileentity.TileEntityLittleTiles;
+import com.creativemd.littletiles.common.items.ItemRecipe;
 import com.creativemd.littletiles.common.utils.LittleTile;
 import com.creativemd.littletiles.common.utils.LittleTileBlockColored;
+import com.creativemd.littletiles.common.utils.LittleTilePreview;
+import com.creativemd.littletiles.common.utils.small.LittleTileBox;
+import com.creativemd.littletiles.common.utils.small.LittleTileSize;
 
 public class CommandLTImport extends CommandBase {
 
@@ -44,7 +50,7 @@ public class CommandLTImport extends CommandBase {
     @Override
     public List<String> addTabCompletionOptions(ICommandSender sender, String[] args) {
         if (args.length == 1) {
-            return getListOfStringsMatchingLastWord(args, "list", "place", "give", "chest", "verify");
+            return getListOfStringsMatchingLastWord(args, "list", "place", "give", "chest", "verify", "verifyblueprint");
         }
         if (args.length == 2 && !"list".equals(args[0])) {
             List<String> names = ModelFile.list();
@@ -68,6 +74,8 @@ public class CommandLTImport extends CommandBase {
                 doGive(sender, args, true);
             } else if ("verify".equals(args[0])) {
                 doVerify(sender, args);
+            } else if ("verifyblueprint".equals(args[0])) {
+                doVerifyBlueprint(sender, args);
             } else {
                 throw new WrongUsageException(getCommandUsage(sender));
             }
@@ -226,6 +234,136 @@ public class CommandLTImport extends CommandBase {
         } else {
             error(sender, "FAIL " + summary);
         }
+    }
+
+    /**
+     * Checks the blueprint items without needing a player to right-click them.
+     *
+     * Builds the pieces, reads each back through LittleTiles' own
+     * {@link ItemRecipe#getPreview} — the same call the placement path uses — reassembles
+     * the previews into model coordinates, and diffs the result against the source file.
+     * That covers the blueprint NBT layout and the piece clipping maths.
+     *
+     * It also compares {@link ItemRecipe#getSize} against each piece's true extent. That
+     * method truncates coordinates to a signed byte, so a disagreement means the piece is
+     * large enough to trip the overflow described in docs/FORMAT.md.
+     */
+    private void doVerifyBlueprint(ICommandSender sender, String[] args) throws Exception {
+        if (args.length < 2) throw new WrongUsageException("/ltimport verifyblueprint <name> [pieceBlocks]");
+
+        ModelFile model = ModelFile.read(args[1]);
+        int pieceBlocks = args.length >= 3 ? parseIntBounded(sender, args[2], 1, TileBuilder.MAX_PIECE_UNITS / 16)
+            : DEFAULT_PIECE_BLOCKS;
+
+        long volume = 0;
+        for (int i = 0; i < model.boxes.length; i += ModelFile.STRIDE) {
+            volume += (long) (model.boxes[i + 3] - model.boxes[i]) * (model.boxes[i + 4] - model.boxes[i + 1])
+                * (model.boxes[i + 5] - model.boxes[i + 2]);
+        }
+        if (volume > 8_000_000L) {
+            error(sender, "model is too large to voxel-diff (" + volume + " units); use a smaller test model");
+            return;
+        }
+
+        Map<Long, Integer> expected = new HashMap<Long, Integer>();
+        for (int i = 0; i < model.boxes.length; i += ModelFile.STRIDE) {
+            addVoxels(
+                expected,
+                model.boxes[i],
+                model.boxes[i + 1],
+                model.boxes[i + 2],
+                model.boxes[i + 3],
+                model.boxes[i + 4],
+                model.boxes[i + 5],
+                model.boxes[i + 6]);
+        }
+
+        List<TileBuilder.Piece> pieces = TileBuilder.blueprintPieces(model, pieceBlocks);
+        Map<Long, Integer> actual = new HashMap<Long, Integer>();
+        int overflowing = 0;
+        int overlaps = 0;
+
+        for (TileBuilder.Piece piece : pieces) {
+            List<LittleTilePreview> previews = ItemRecipe.getPreview(piece.stack);
+            if (previews == null) {
+                error(sender, "piece " + piece.stack.getDisplayName() + " has no readable preview");
+                return;
+            }
+
+            int maxX = 0, maxY = 0, maxZ = 0, minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE,
+                minZ = Integer.MAX_VALUE;
+            for (LittleTilePreview preview : previews) {
+                LittleTileBox box = preview.box;
+                minX = Math.min(minX, box.minX);
+                minY = Math.min(minY, box.minY);
+                minZ = Math.min(minZ, box.minZ);
+                maxX = Math.max(maxX, box.maxX);
+                maxY = Math.max(maxY, box.maxY);
+                maxZ = Math.max(maxZ, box.maxZ);
+
+                int rgb = preview.nbt.hasKey("color") ? preview.nbt.getInteger("color") : ModelFile.UNCOLORED;
+                if (!addVoxels(
+                    actual,
+                    box.minX + piece.blockX * TileBuilder.GRID,
+                    box.minY + piece.blockY * TileBuilder.GRID,
+                    box.minZ + piece.blockZ * TileBuilder.GRID,
+                    box.maxX + piece.blockX * TileBuilder.GRID,
+                    box.maxY + piece.blockY * TileBuilder.GRID,
+                    box.maxZ + piece.blockZ * TileBuilder.GRID,
+                    rgb)) {
+                    overlaps++;
+                }
+            }
+
+            // ItemRecipe.getSize is the byte-truncating path; if it disagrees with the
+            // real extent, this piece would be misplaced in world.
+            LittleTileSize reported = ItemRecipe.getSize(piece.stack);
+            if (reported.sizeX != maxX - minX || reported.sizeY != maxY - minY || reported.sizeZ != maxZ - minZ) {
+                overflowing++;
+            }
+        }
+
+        int missing = 0;
+        int wrongColor = 0;
+        for (Map.Entry<Long, Integer> entry : expected.entrySet()) {
+            Integer got = actual.remove(entry.getKey());
+            if (got == null) missing++;
+            else if (!got.equals(entry.getValue())) wrongColor++;
+        }
+
+        String summary = String.format(
+            "verifyblueprint %s: %d pieces, %d/%d voxels matched, %d missing, %d extra, %d wrong colour, "
+                + "%d overlapping, %d size-overflowed",
+            model.name,
+            pieces.size(),
+            expected.size() - missing - wrongColor,
+            expected.size(),
+            missing,
+            actual.size(),
+            wrongColor,
+            overlaps,
+            overflowing);
+
+        if (missing == 0 && actual.isEmpty() && wrongColor == 0 && overlaps == 0 && overflowing == 0) {
+            info(sender, "OK " + summary);
+        } else {
+            error(sender, "FAIL " + summary);
+        }
+    }
+
+    /** Returns false if any voxel in the range was already occupied. */
+    private static boolean addVoxels(Map<Long, Integer> into, int minX, int minY, int minZ, int maxX, int maxY,
+        int maxZ, int rgb) {
+        boolean clean = true;
+        for (int x = minX; x < maxX; x++) {
+            for (int y = minY; y < maxY; y++) {
+                for (int z = minZ; z < maxZ; z++) {
+                    long key = (((long) x & 0x1FFFFF) << 42) | (((long) y & 0x1FFFFF) << 21) | ((long) z & 0x1FFFFF);
+                    if (into.put(key, rgb) != null) clean = false;
+                }
+            }
+        }
+        return clean;
     }
 
     private static String describe(int minX, int minY, int minZ, int maxX, int maxY, int maxZ, int rgb) {

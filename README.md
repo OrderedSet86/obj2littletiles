@@ -27,8 +27,12 @@ the other direction (LittleTiles → OBJ).
 ```sh
 cd converter
 uv venv && uv pip install -e ".[dev]"
-.venv/bin/obj2lt convert bunny.obj --height 8 --preview bunny.png
+.venv/bin/obj2lt convert ../examples/tree.obj --height 5 --preview tree.png
 ```
+
+`examples/tree.obj` is a low-poly tree with two flat, well-separated colours — a good first
+conversion, because a mirrored axis or colour bleed is obvious at a glance. Regenerate or
+tweak it with `converter/.venv/bin/python examples/make_examples.py`.
 
 Useful flags:
 
@@ -56,6 +60,7 @@ Drop the `.ltmodel` into `<instance>/config/obj2littletiles/`, then in game:
 /ltimport give <name> [pieceBlocks] blueprint items into your inventory
 /ltimport chest <name> [pieceBlocks] blueprint items into the container you're looking at
 /ltimport verify <name> <x> <y> <z>  read the placed tiles back and diff against the file
+/ltimport verifyblueprint <name> [pieceBlocks]   check the blueprint items without placing them
 ```
 
 The model's **minimum corner** lands on the origin block, extending +X/+Y/+Z from there.
@@ -107,3 +112,13 @@ cp your.ltmodel run/server/config/obj2littletiles/
 
 Re-running with only the `verify` line afterwards confirms the tiles survived being
 written to and read back from disk.
+
+`verifyblueprint` covers the `give`/`chest` items without needing anyone to right-click
+them: it builds the pieces, reads each back through LittleTiles' own `ItemRecipe.getPreview`,
+reassembles them into model coordinates and diffs the voxels against the source file. It
+also compares `ItemRecipe.getSize` — the byte-truncating path — against each piece's true
+extent, so an oversized piece is caught rather than silently misplaced.
+
+What that still cannot reach is the client: actually right-clicking a blueprint to place
+it, the item tooltip and preview rendering, and inserting into a container. Those need
+`./gradlew runClient`.
