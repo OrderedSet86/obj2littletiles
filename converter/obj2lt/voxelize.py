@@ -36,14 +36,22 @@ class VoxelModel:
 
 
 def _as_color_visual(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
-    """Bake whatever visual the mesh has down to vertex colours.
+    """Bake the mesh's visual down to vertex colours, but only as a last resort.
 
-    Textured meshes carry ``TextureVisuals``; resolving them to vertex colours here
-    means the rest of the pipeline only ever deals with one representation, and UV
-    or missing-image problems surface at load time instead of mid-conversion.
+    Textured meshes are left alone so the colour sampler can read the texture at each
+    voxel's own UV. Converting here would be lossy in a way no later step can undo: a
+    2048-square texture collapses to one colour per vertex, so detail painted finer than
+    the mesh is averaged away and then smeared across whole triangles. On the chubby lung
+    that turned 28919 distinct texture pixels into 1086 vertex colours and wiped out the
+    face entirely.
     """
     visual = getattr(mesh, "visual", None)
-    if visual is not None and hasattr(visual, "to_color"):
+    if visual is None:
+        return mesh
+    if getattr(visual, "uv", None) is not None and getattr(visual, "material", None) is not None:
+        return mesh
+
+    if hasattr(visual, "to_color"):
         try:
             mesh.visual = visual.to_color()
         except Exception:  # noqa: BLE001 - broken/absent texture image, fall back below

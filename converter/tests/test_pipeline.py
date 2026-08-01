@@ -252,3 +252,39 @@ def test_scale_is_consistent_across_meshes(tmp_path):
 
     assert small_voxels.size_lt[1] == 1 * blocks_per_unit * GRID
     assert large_voxels.size_lt[1] == 3 * blocks_per_unit * GRID
+
+
+def test_texture_is_sampled_at_uv_not_baked_to_vertices(tmp_path):
+    """Detail painted finer than the mesh must survive.
+
+    Baking a texture to vertex colours resolves nothing smaller than the triangles, so a
+    checkerboard on a two-triangle quad collapses to a flat average. Sampling the texture
+    at each voxel's own UV keeps it.
+    """
+    import trimesh
+    from PIL import Image
+
+    from obj2lt.colorize import sample_colors
+
+    checker = np.zeros((64, 64, 3), np.uint8)
+    checker[::2, ::2] = 255
+    checker[1::2, 1::2] = 255
+
+    mesh = trimesh.Trimesh(
+        vertices=[[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]],
+        faces=[[0, 1, 2], [0, 2, 3]],
+        process=False,
+    )
+    mesh.visual = trimesh.visual.TextureVisuals(
+        uv=np.array([[0, 0], [1, 0], [1, 1], [0, 1]], float),
+        image=Image.fromarray(checker),
+    )
+    path = tmp_path / "checker.obj"
+    mesh.export(path, include_texture=True)
+
+    voxels = voxelize(load_mesh(path), height_blocks=2)
+    colors = sample_colors(voxels)
+
+    # A four-vertex quad can only carry four vertex colours; the texture has two.
+    assert len(np.unique(colors, axis=0)) >= 2, "texture detail was flattened away"
+    assert {0, 255} & set(np.unique(colors).tolist()), "sampling should return the texture's own values"

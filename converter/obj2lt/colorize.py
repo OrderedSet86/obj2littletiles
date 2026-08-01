@@ -29,6 +29,40 @@ def pack_rgb(rgb: np.ndarray) -> np.ndarray:
     return packed
 
 
+def _texture(mesh: trimesh.Trimesh) -> tuple[np.ndarray, np.ndarray] | None:
+    """The mesh's texture image and per-vertex UVs, if it has both."""
+    visual = getattr(mesh, "visual", None)
+    uv = getattr(visual, "uv", None)
+    material = getattr(visual, "material", None)
+    if uv is None or material is None or len(uv) != len(mesh.vertices):
+        return None
+
+    image = None
+    for attribute in ("image", "baseColorTexture"):
+        image = getattr(material, attribute, None)
+        if image is not None:
+            break
+    if image is None:
+        return None
+
+    return np.asarray(image.convert("RGB")), np.asarray(uv, dtype=np.float64)
+
+
+def _sample_texture(image: np.ndarray, uv: np.ndarray) -> np.ndarray:
+    """Nearest-neighbour texture lookup.
+
+    Nearest, not bilinear: the features that matter on a stylised model are hard-edged —
+    an eyebrow, an eye outline — and filtering them would blur exactly the detail this
+    path exists to keep, while inflating the distinct-colour count that drives tile count.
+    """
+    height, width = image.shape[:2]
+    # OBJ V runs bottom-up, image rows run top-down. Wrap rather than clamp so tiled UVs
+    # outside 0..1 land where the renderer would put them.
+    column = np.clip(np.rint(np.mod(uv[:, 0], 1.0) * (width - 1)), 0, width - 1).astype(np.int64)
+    row = np.clip(np.rint((1.0 - np.mod(uv[:, 1], 1.0)) * (height - 1)), 0, height - 1).astype(np.int64)
+    return image[row, column]
+
+
 def _vertex_colors(mesh: trimesh.Trimesh) -> np.ndarray | None:
     visual = getattr(mesh, "visual", None)
     if visual is None or getattr(visual, "kind", None) not in ("vertex", "face"):
@@ -56,10 +90,10 @@ def sample_colors(model: VoxelModel, default: tuple[int, int, int] | None = None
     colour ignore ``default``.
     """
     n = int(model.surface.sum())
-    vcolors = _vertex_colors(model.mesh)
-    flat = vcolors is None or len(np.unique(vcolors, axis=0)) <= 1
+    texture = _texture(model.mesh)
+    vcolors = None if texture else _vertex_colors(model.mesh)
 
-    if flat:
+    if texture is None and (vcolors is None or len(np.unique(vcolors, axis=0)) <= 1):
         if default is None:
             default = tuple(vcolors[0].astype(np.uint8)) if vcolors is not None else DEFAULT_COLOR
         return np.tile(np.array(default, dtype=np.uint8), (n, 1))
@@ -74,8 +108,16 @@ def sample_colors(model: VoxelModel, default: tuple[int, int, int] | None = None
     if bad.any():
         bary[bad] = (1.0, 0.0, 0.0)
 
-    corner_colors = vcolors[model.mesh.faces[triangle_id]]  # (N, 3 corners, 3 channels)
-    rgb = np.einsum("nc,nck->nk", bary, corner_colors)
+    corners = model.mesh.faces[triangle_id]  # (N, 3 corners)
+
+    if texture is not None:
+        # Interpolate the UV, then read the texture there. Interpolating *colours* instead
+        # would only ever resolve detail as fine as the mesh is dense.
+        image, uv = texture
+        hit_uv = np.einsum("nc,nck->nk", bary, uv[corners])
+        return _sample_texture(image, hit_uv)
+
+    rgb = np.einsum("nc,nck->nk", bary, vcolors[corners])
     return np.clip(rgb, 0, 255).astype(np.uint8)
 
 
