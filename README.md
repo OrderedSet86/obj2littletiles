@@ -55,6 +55,7 @@ Drop the `.ltmodel` into `<instance>/config/obj2littletiles/`, then in game:
 /ltimport place <name> <x> <y> <z>  place at explicit coordinates
 /ltimport give <name> [pieceBlocks] blueprint items into your inventory
 /ltimport chest <name> [pieceBlocks] blueprint items into the container you're looking at
+/ltimport verify <name> <x> <y> <z>  read the placed tiles back and diff against the file
 ```
 
 The model's **minimum corner** lands on the origin block, extending +X/+Y/+Z from there.
@@ -82,3 +83,27 @@ cd mod
 ./gradlew build            # jar lands in build/libs/
 ./gradlew runClient        # dev client with LittleTiles on the classpath
 ```
+
+## Testing
+
+```sh
+cd converter && .venv/bin/python -m pytest
+```
+
+The converter tests cover greedy-merge losslessness (boxes must re-expand to exactly the
+input voxel set, with no overlaps), `.ltmodel` round-trips, and an orthographic silhouette
+check that catches scale, axis-swap and mirroring errors.
+
+For the mod, `/ltimport verify` is the end-to-end check — it reads the tiles back out of
+the world and diffs them against the source file. A headless dev server is enough to
+exercise it:
+
+```sh
+cd mod
+mkdir -p run/server/config/obj2littletiles
+cp your.ltmodel run/server/config/obj2littletiles/
+(echo y; sleep 60; printf 'ltimport place your 0 70 0\nltimport verify your 0 70 0\nstop\n') | ./gradlew runServer --console=plain
+```
+
+Re-running with only the `verify` line afterwards confirms the tiles survived being
+written to and read back from disk.

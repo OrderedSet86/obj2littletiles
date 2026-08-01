@@ -141,8 +141,9 @@ public class CommandLTImport extends CommandBase {
         info(
             sender,
             String.format(
-                "Placed %s: %d tiles across %d blocks at %d %d %d.",
+                "Placed %s: %d boxes -> %d tiles across %d blocks at %d %d %d.",
                 model.name,
+                model.count(),
                 placed,
                 cells.size() - skipped,
                 origin[0],
@@ -170,8 +171,10 @@ public class CommandLTImport extends CommandBase {
         int missing = 0;
         int unexpected = 0;
         int missingBlocks = 0;
+        int expectedTotal = 0;
 
         for (TileBuilder.BlockCell cell : TileBuilder.splitByBlock(model)) {
+            expectedTotal += cell.boxes.size();
             List<String> expected = new ArrayList<String>(cell.boxes.size());
             for (int[] b : cell.boxes) {
                 expected.add(describe(b[0], b[1], b[2], b[3], b[4], b[5], b[6]));
@@ -207,11 +210,13 @@ public class CommandLTImport extends CommandBase {
             unexpected += remaining.size();
         }
 
+        // Compare against the post-split tile count: one box spanning a block boundary
+        // becomes several tiles, so model.count() is not the number to expect in world.
         String summary = String.format(
             "verify %s: %d/%d tiles matched, %d missing, %d unexpected, %d blocks absent",
             model.name,
             matched,
-            model.count(),
+            expectedTotal,
             missing,
             unexpected,
             missingBlocks);
