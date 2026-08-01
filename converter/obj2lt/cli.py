@@ -48,7 +48,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     convert = sub.add_parser("convert", help="convert an .obj into a .ltmodel")
     convert.add_argument("model", type=Path, help="input .obj (or any format trimesh reads)")
-    convert.add_argument("--height", type=float, required=True, help="target height in blocks")
+    size = convert.add_mutually_exclusive_group(required=True)
+    size.add_argument("--height", type=float, help="target height in blocks")
+    size.add_argument(
+        "--scale",
+        type=float,
+        help="blocks per source unit. Use this instead of --height when converting many "
+        "pieces of one scene, so they all come out at a consistent world scale",
+    )
     convert.add_argument("-o", "--output", type=Path, help="output .ltmodel (default: alongside input)")
     convert.add_argument("--name", help="model name stored in the file (default: input stem)")
     convert.add_argument("--up", choices=("y", "z"), default="y", help="up axis of the source model")
@@ -104,12 +111,32 @@ def build_parser() -> argparse.ArgumentParser:
     inspect.add_argument("model", type=Path)
     inspect.add_argument("--preview", type=Path, help="write an orthographic preview PNG here")
 
+    batch = sub.add_parser(
+        "convert-all",
+        help="convert every .obj in a directory at one scale, and emit a manifest skeleton",
+    )
+    batch.add_argument("directory", type=Path)
+    batch.add_argument("--scale", type=float, required=True, help="blocks per source unit")
+    batch.add_argument("-o", "--output", type=Path, required=True, help="directory to write .ltmodel files into")
+    batch.add_argument("--manifest", type=Path, help="write a manifest skeleton here (default: <output>/manifest.csv)")
+    batch.add_argument("--up", choices=("y", "z"), default="y")
+    batch.add_argument("--solid", action="store_true")
+    batch.add_argument("--pitch", type=int, default=1)
+    batch.add_argument("--quantize", type=int, default=32)
+    batch.add_argument("--colors", type=int)
+    batch.add_argument("--merge-tolerance", type=float, default=12.0)
+    batch.add_argument("--block", default=DEFAULT_BLOCK)
+    batch.add_argument("--meta", type=int, default=DEFAULT_META)
+
     return parser
 
 
 def cmd_convert(args: argparse.Namespace) -> int:
     mesh = load_mesh(args.model, up=args.up, rotate=args.rotate)
-    voxels = voxelize(mesh, height_blocks=args.height, pitch=args.pitch, solid=args.solid)
+
+    source_min = mesh.bounds[0]
+    height = args.height if args.height is not None else mesh.extents[1] * args.scale
+    voxels = voxelize(mesh, height_blocks=height, pitch=args.pitch, solid=args.solid)
 
     rgb = sample_colors(voxels, default=args.color)
     rgb = segment_colors(rgb, voxels.indices[voxels.surface], tolerance=args.merge_tolerance)
@@ -135,6 +162,16 @@ def cmd_convert(args: argparse.Namespace) -> int:
     print(f"{args.model.name}: {voxel_count} voxels -> {len(boxes)} tiles ({voxel_count / len(boxes):.1f}x merge)")
     print(f"  distinct colours: {len(np.unique(boxes[:, 6]))}" + (" (dithered)" if args.dither else ""))
     print(f"  size: {size_x}x{size_y}x{size_z} in 1/16 units ({size_x / GRID:.1f}x{size_y / GRID:.1f}x{size_z / GRID:.1f} blocks)")
+
+    if args.scale is not None:
+        # The manifest needs where this piece belongs in the world. Placement anchors on
+        # the model's minimum corner, so that is the corner to report.
+        corner = source_min * args.scale
+        print(
+            f"  scale {args.scale:g} blocks/unit; source min corner "
+            f"({source_min[0]:.3f}, {source_min[1]:.3f}, {source_min[2]:.3f}) "
+            f"-> block ({corner[0]:.2f}, {corner[1]:.2f}, {corner[2]:.2f})"
+        )
 
     per_block = tiles_per_block(boxes)
     print(f"  blocks touched: {len(per_block)}, worst block holds {per_block[0]} tiles")
@@ -177,10 +214,70 @@ def cmd_inspect(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_convert_all(args: argparse.Namespace) -> int:
+    """Convert a whole scene's worth of pieces at one uniform scale.
+
+    Emits a manifest skeleton alongside the .ltmodel files. The coordinates in it are each
+    piece's own minimum corner scaled into blocks, which is where the piece belongs if the
+    source meshes are already in world space. If instead each mesh sits at its own origin
+    and a separate table gives the instance transforms, add those positions to these
+    offsets to get the final placement.
+    """
+    sources = sorted(p for p in args.directory.iterdir() if p.suffix.lower() == ".obj")
+    if not sources:
+        print(f"error: no .obj files in {args.directory}", file=sys.stderr)
+        return 1
+
+    args.output.mkdir(parents=True, exist_ok=True)
+    manifest_path = args.manifest or args.output / "manifest.csv"
+
+    rows = []
+    total_tiles = 0
+    failures = 0
+
+    for source in sources:
+        name = source.stem
+        try:
+            mesh = load_mesh(source, up=args.up)
+            corner = mesh.bounds[0] * args.scale
+            height = mesh.extents[1] * args.scale
+
+            voxels = voxelize(mesh, height_blocks=height, pitch=args.pitch, solid=args.solid)
+            rgb = segment_colors(
+                sample_colors(voxels),
+                voxels.indices[voxels.surface],
+                tolerance=args.merge_tolerance,
+            )
+            surface = reduce_colors(
+                rgb, voxels.indices[voxels.surface], levels=args.quantize, colors=args.colors
+            )
+            boxes = minimize_tiles(voxels.indices, fill_interior(surface, voxels), pitch=voxels.pitch)
+
+            LtModel(name=name, boxes=boxes, block=args.block, meta=args.meta).save(args.output / f"{name}.ltmodel")
+
+            total_tiles += len(boxes)
+            rows.append((name, *(int(round(v)) for v in corner), len(boxes)))
+            print(f"{name}: {len(boxes)} tiles, {height:.1f} blocks tall")
+        except Exception as e:  # noqa: BLE001 - one bad mesh should not abort the scene
+            failures += 1
+            print(f"{name}: FAILED — {type(e).__name__}: {e}", file=sys.stderr)
+
+    with manifest_path.open("w") as handle:
+        handle.write("# model,x,y,z[,rx,ry,rz] — coordinates are each piece's min corner\n")
+        for name, x, y, z, tiles in rows:
+            handle.write(f"{name},{x},{y},{z}\n")
+
+    print(f"\n{len(rows)} model(s), {total_tiles} tiles total, {failures} failed")
+    print(f"wrote {manifest_path}")
+    return 1 if failures else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "convert":
         return cmd_convert(args)
+    if args.command == "convert-all":
+        return cmd_convert_all(args)
     return cmd_inspect(args)
 
 

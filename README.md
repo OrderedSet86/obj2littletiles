@@ -95,6 +95,47 @@ voxelizing and so handles arbitrary angles cleanly.
 `verify` accepts the same `rx=`/`ry=`/`rz=` tokens, but never applies the automatic
 facing — it has no way to know which way the placer was looking.
 
+## Whole scenes
+
+For a scene exported as many pieces plus a placement table, convert everything at one
+world scale and place it from a manifest.
+
+```sh
+.venv/bin/obj2lt convert-all pieces/ --scale 0.5 -o <instance>/config/obj2littletiles/
+```
+
+`--scale` is blocks per source unit and replaces `--height`. Every piece then comes out at
+a consistent size, which `--height` cannot express — it would make a 1-metre prop and a
+30-metre building the same height. `convert-all` writes a `manifest.csv` skeleton whose
+coordinates are each piece's own minimum corner scaled into blocks.
+
+If your source meshes are already in world space, that skeleton is the answer. If instead
+each mesh sits at its own origin and a separate table gives the instance transforms, add
+those positions to these offsets.
+
+```
+# model,x,y,z[,rx,ry,rz]
+statue_base,120,64,-340
+statue_body,120,68,-340,0,90,0
+```
+
+Then in game:
+
+```
+/ltimport batch scene                    dry run — totals, distinct models, missing files
+/ltimport batch scene only=statue        restrict to names with that prefix
+/ltimport batch scene go limit=20        place the first 20
+/ltimport batch scene go                 place everything
+```
+
+It dry-runs unless you add `go`, because a scene manifest can easily describe more tiles
+than a world will render and every placement is a destructive edit. The dry run reports
+the total tile count, how many distinct model files are involved, and names any that are
+missing; malformed manifest lines are reported with their line numbers either way.
+
+The automatic player-facing yaw is **not** applied in batch mode — a scene's orientation
+comes from the manifest, not from where you happen to be standing.
+
 ## Resizing
 
 Size is fixed at conversion time — re-run `convert` with a different `--height` and

@@ -231,3 +231,24 @@ def test_segmentation_respects_its_tolerance(sphere_obj):
     segmented = segment_colors(rgb, voxels.indices, tolerance=30)
     assert len(np.unique(segmented, axis=0)) == 2
     assert n == len(segmented)
+
+
+def test_scale_is_consistent_across_meshes(tmp_path):
+    """--scale exists so every piece of one scene lands at the same world scale: two
+    meshes differing 3x in size must differ 3x in blocks, which --height cannot express."""
+    import trimesh
+
+    small = tmp_path / "small.obj"
+    large = tmp_path / "large.obj"
+    trimesh.creation.box(extents=(1, 1, 1)).export(small)
+    trimesh.creation.box(extents=(1, 3, 1)).export(large)
+
+    blocks_per_unit = 2.0
+    small_mesh = load_mesh(small)
+    large_mesh = load_mesh(large)
+
+    small_voxels = voxelize(small_mesh, height_blocks=small_mesh.extents[1] * blocks_per_unit)
+    large_voxels = voxelize(large_mesh, height_blocks=large_mesh.extents[1] * blocks_per_unit)
+
+    assert small_voxels.size_lt[1] == 1 * blocks_per_unit * GRID
+    assert large_voxels.size_lt[1] == 3 * blocks_per_unit * GRID

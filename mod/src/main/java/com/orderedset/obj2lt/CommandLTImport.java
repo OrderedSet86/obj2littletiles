@@ -1,9 +1,12 @@
 package com.orderedset.obj2lt;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import net.minecraft.block.Block;
 import net.minecraft.command.CommandBase;
@@ -39,7 +42,7 @@ public class CommandLTImport extends CommandBase {
 
     @Override
     public String getCommandUsage(ICommandSender sender) {
-        return "/ltimport <list|place|give|chest|verify> [name] [args]";
+        return "/ltimport <list|place|batch|give|chest|verify|verifyblueprint> [name] [args]";
     }
 
     @Override
@@ -50,7 +53,7 @@ public class CommandLTImport extends CommandBase {
     @Override
     public List<String> addTabCompletionOptions(ICommandSender sender, String[] args) {
         if (args.length == 1) {
-            return getListOfStringsMatchingLastWord(args, "list", "place", "give", "chest", "verify", "verifyblueprint");
+            return getListOfStringsMatchingLastWord(args, "list", "place", "batch", "give", "chest", "verify", "verifyblueprint");
         }
         if (args.length == 2 && !"list".equals(args[0])) {
             List<String> names = ModelFile.list();
@@ -72,6 +75,8 @@ public class CommandLTImport extends CommandBase {
                 doGive(sender, args, false);
             } else if ("chest".equals(args[0])) {
                 doGive(sender, args, true);
+            } else if ("batch".equals(args[0])) {
+                doBatch(sender, args);
             } else if ("verify".equals(args[0])) {
                 doVerify(sender, args);
             } else if ("verifyblueprint".equals(args[0])) {
@@ -128,14 +133,34 @@ public class CommandLTImport extends CommandBase {
             }
         }
 
-        List<TileBuilder.BlockCell> cells = TileBuilder.splitByBlock(model);
-        int placed = 0;
+        int[] result = placeModel(world, model, block, origin[0], origin[1], origin[2]);
+
+        info(
+            sender,
+            String.format(
+                "Placed %s: %d boxes -> %d tiles across %d blocks at %d %d %d.",
+                model.name,
+                model.count(),
+                result[0],
+                result[1],
+                origin[0],
+                origin[1],
+                origin[2]));
+        if (result[2] > 0) {
+            warn(sender, result[2] + " block(s) skipped (outside the world or not replaceable).");
+        }
+    }
+
+    /** Writes one model into the world. Returns {tiles, blocks written, blocks skipped}. */
+    private int[] placeModel(World world, ModelFile model, Block block, int ox, int oy, int oz) {
+        int tiles = 0;
+        int written = 0;
         int skipped = 0;
 
-        for (TileBuilder.BlockCell cell : cells) {
-            int x = origin[0] + cell.x;
-            int y = origin[1] + cell.y;
-            int z = origin[2] + cell.z;
+        for (TileBuilder.BlockCell cell : TileBuilder.splitByBlock(model)) {
+            int x = ox + cell.x;
+            int y = oy + cell.y;
+            int z = oz + cell.z;
 
             if (y < 0 || y >= world.getHeight()) {
                 skipped++;
@@ -150,29 +175,117 @@ public class CommandLTImport extends CommandBase {
             }
 
             TileEntityLittleTiles te = (TileEntityLittleTiles) tileEntity;
-            ArrayList<LittleTile> tiles = TileBuilder.tilesFor(cell, block, model.meta);
-            for (LittleTile tile : tiles) {
+            ArrayList<LittleTile> placed = TileBuilder.tilesFor(cell, block, model.meta);
+            for (LittleTile tile : placed) {
                 tile.te = te;
             }
-            te.setTiles(new ArrayList<LittleTile>(tiles));
+            te.setTiles(new ArrayList<LittleTile>(placed));
             te.updateTiles();
             world.markBlockForUpdate(x, y, z);
-            placed += tiles.size();
+
+            tiles += placed.size();
+            written++;
+        }
+        return new int[] { tiles, written, skipped };
+    }
+
+    /**
+     * Places a whole scene from a CSV manifest.
+     *
+     * Always dry-runs unless told otherwise. A scene manifest can easily describe more
+     * tiles than a world will render, and every placement is a destructive world edit, so
+     * the totals are worth seeing before any of it lands.
+     */
+    private void doBatch(ICommandSender sender, String[] args) throws Exception {
+        if (args.length < 2) {
+            throw new WrongUsageException("/ltimport batch <manifest> [go] [limit=N] [only=prefix]");
         }
 
-        info(
-            sender,
-            String.format(
-                "Placed %s: %d boxes -> %d tiles across %d blocks at %d %d %d.",
-                model.name,
-                model.count(),
-                placed,
-                cells.size() - skipped,
-                origin[0],
-                origin[1],
-                origin[2]));
-        if (skipped > 0) {
-            warn(sender, skipped + " block(s) skipped (outside the world or not replaceable).");
+        Map<String, String> options = new HashMap<String, String>();
+        boolean commit = false;
+        for (int i = 2; i < args.length; i++) {
+            int equals = args[i].indexOf('=');
+            if (equals > 0) options.put(args[i].substring(0, equals).toLowerCase(), args[i].substring(equals + 1));
+            else if ("go".equalsIgnoreCase(args[i])) commit = true;
+        }
+
+        int limit = options.containsKey("limit") ? Integer.parseInt(options.get("limit")) : Integer.MAX_VALUE;
+        String only = options.get("only");
+
+        Manifest manifest = Manifest.read(args[1]);
+        for (String problem : manifest.problems) {
+            warn(sender, "manifest " + problem);
+        }
+
+        World world = sender.getEntityWorld();
+        Map<String, ModelFile> cache = new HashMap<String, ModelFile>();
+        Set<String> missing = new LinkedHashSet<String>();
+
+        long totalTiles = 0;
+        int considered = 0;
+        int placedModels = 0;
+        long placedTiles = 0;
+        int skippedBlocks = 0;
+
+        for (Manifest.Entry entry : manifest.entries) {
+            if (only != null && !entry.model.startsWith(only)) continue;
+            if (considered >= limit) break;
+            considered++;
+
+            ModelFile base = cache.get(entry.model);
+            if (base == null) {
+                if (missing.contains(entry.model)) continue;
+                try {
+                    base = ModelFile.read(entry.model);
+                    cache.put(entry.model, base);
+                } catch (IOException e) {
+                    missing.add(entry.model);
+                    continue;
+                }
+            }
+
+            ModelFile model = base.rotated(entry.rotation);
+            totalTiles += model.count();
+
+            if (commit) {
+                int[] result = placeModel(
+                    world,
+                    model,
+                    TileBuilder.resolveBlock(model),
+                    entry.x,
+                    entry.y,
+                    entry.z);
+                placedTiles += result[0];
+                skippedBlocks += result[2];
+                placedModels++;
+            }
+        }
+
+        for (String name : missing) {
+            error(sender, "missing model: " + name + ModelFile.EXTENSION);
+        }
+
+        if (commit) {
+            info(
+                sender,
+                String.format(
+                    "Batch %s: placed %d model(s), %d tiles, %d distinct model file(s).",
+                    args[1],
+                    placedModels,
+                    placedTiles,
+                    cache.size()));
+            if (skippedBlocks > 0) warn(sender, skippedBlocks + " block(s) skipped (outside the world).");
+        } else {
+            info(
+                sender,
+                String.format(
+                    "Dry run of %s: %d placement(s), %d distinct model(s), %d missing, ~%d tiles total.",
+                    args[1],
+                    considered,
+                    cache.size(),
+                    missing.size(),
+                    totalTiles));
+            info(sender, "Add 'go' to actually place. limit=N and only=prefix narrow it down first.");
         }
     }
 

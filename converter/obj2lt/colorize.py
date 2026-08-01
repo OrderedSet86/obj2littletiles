@@ -98,8 +98,11 @@ def build_palette(rgb: np.ndarray, count: int) -> np.ndarray:
     Reuses Pillow's well-tested implementation by reshaping the voxel colours into a
     one-pixel-wide image, which avoids hand-rolling k-means for no gain.
     """
-    if count < 2:
-        raise ValueError("--colors must be >= 2")
+    if count < 1:
+        raise ValueError("--colors must be >= 1")
+    if count == 1:
+        # Pillow's quantizer needs at least two entries; the mean is the answer anyway.
+        return np.rint(rgb.astype(np.float64).mean(axis=0)).astype(np.uint8).reshape(1, 3)
 
     image = Image.fromarray(rgb.reshape(-1, 1, 3), "RGB")
     reduced = image.quantize(colors=count, method=Image.Quantize.MEDIANCUT)
@@ -260,9 +263,11 @@ def segment_colors(rgb: np.ndarray, indices: np.ndarray, tolerance: float) -> np
     if tolerance <= 0:
         return rgb
 
+    # int32, not int64: at 70 blocks tall this grid is ~137M cells, where the wider dtype
+    # would cost an extra half gigabyte for no benefit — a voxel index cannot overflow it.
     shape = tuple(indices.max(axis=0) + 1)
-    slot = np.full(shape, -1, dtype=np.int64)
-    slot[tuple(indices.T)] = np.arange(len(indices))
+    slot = np.full(shape, -1, dtype=np.int32)
+    slot[tuple(indices.T)] = np.arange(len(indices), dtype=np.int32)
 
     values = rgb.astype(np.float64)
     out = np.empty_like(rgb)
