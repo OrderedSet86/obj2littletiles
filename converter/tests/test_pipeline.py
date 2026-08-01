@@ -83,3 +83,28 @@ def test_quantization_reduces_tile_count(sphere_obj):
     coarse = greedy_boxes(voxels.indices, sample_colors(voxels, levels=4))
     fine = greedy_boxes(voxels.indices, sample_colors(voxels, levels=256))
     assert len(coarse) < len(fine)
+
+
+def test_flat_color_override_applies_to_uncoloured_models(tmp_path):
+    """trimesh hands back uniform grey for a plain `v x y z` .obj, so --color has to
+    look at colour *variation*, not merely at whether a visual exists."""
+    import trimesh
+
+    from obj2lt.colorize import sample_colors
+    from obj2lt.voxelize import load_mesh, voxelize
+
+    path = tmp_path / "plain.obj"
+    trimesh.creation.box(extents=(1, 1, 1)).export(path)
+
+    voxels = voxelize(load_mesh(path), height_blocks=1)
+    # levels=256 disables quantization, which otherwise snaps the override too.
+    assert set(sample_colors(voxels, levels=256, default=(120, 30, 200)).tolist()) == {0x781EC8}
+
+
+def test_flat_color_override_ignored_for_coloured_models(sphere_obj):
+    from obj2lt.colorize import sample_colors
+    from obj2lt.voxelize import load_mesh, voxelize
+
+    voxels = voxelize(load_mesh(sphere_obj), height_blocks=2)
+    colors = sample_colors(voxels, default=(120, 30, 200))
+    assert len(set(colors.tolist())) > 1

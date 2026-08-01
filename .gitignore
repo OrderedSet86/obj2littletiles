@@ -11,3 +11,7 @@ mod/run/
 
 # Generated artifacts
 *.ltmodel
+
+# Third-party model assets. Kept locally for testing but not committed — these are
+# extracted game assets and are not ours to redistribute.
+examples/wuling_dragon_statue_combined.obj

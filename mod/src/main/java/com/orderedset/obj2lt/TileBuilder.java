@@ -240,7 +240,9 @@ public class TileBuilder {
 
         List<Piece> out = new ArrayList<Piece>();
         while (!queue.isEmpty()) {
-            Region region = queue.remove(queue.size() - 1);
+            Region region = tighten(model, queue.remove(queue.size() - 1));
+            if (region == null) continue;
+
             List<int[]> boxes = clipBoxes(model, region);
             if (boxes.isEmpty()) continue;
 
@@ -280,6 +282,48 @@ public class TileBuilder {
             }
         });
         return out;
+    }
+
+    /**
+     * Shrink a region to the block-aligned bounding box of the content inside it.
+     * Returns null when the region is empty.
+     *
+     * This is not just an optimisation. ItemRecipe.getSize and
+     * PlacementHelper.getInternalOffset seed their minima with LittleTile.maxPos (16)
+     * rather than a large sentinel, so a piece whose content never reaches below unit 16
+     * on some axis gets its minimum clamped to 16 and its size and placement offset come
+     * out wrong. Tightening guarantees every axis has content in its first block, i.e. a
+     * local minimum in 0..15, which keeps those two methods honest.
+     */
+    private static Region tighten(ModelFile model, Region region) {
+        int lowX = region.x0 * GRID, lowY = region.y0 * GRID, lowZ = region.z0 * GRID;
+        int highX = region.x1 * GRID, highY = region.y1 * GRID, highZ = region.z1 * GRID;
+
+        int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE;
+        int maxX = Integer.MIN_VALUE, maxY = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
+
+        for (int i = 0; i < model.boxes.length; i += ModelFile.STRIDE) {
+            int x0 = Math.max(model.boxes[i], lowX), x1 = Math.min(model.boxes[i + 3], highX);
+            int y0 = Math.max(model.boxes[i + 1], lowY), y1 = Math.min(model.boxes[i + 4], highY);
+            int z0 = Math.max(model.boxes[i + 2], lowZ), z1 = Math.min(model.boxes[i + 5], highZ);
+            if (x0 >= x1 || y0 >= y1 || z0 >= z1) continue;
+
+            minX = Math.min(minX, x0);
+            minY = Math.min(minY, y0);
+            minZ = Math.min(minZ, z0);
+            maxX = Math.max(maxX, x1);
+            maxY = Math.max(maxY, y1);
+            maxZ = Math.max(maxZ, z1);
+        }
+        if (minX == Integer.MAX_VALUE) return null;
+
+        return new Region(
+            Math.floorDiv(minX, GRID),
+            Math.floorDiv(minY, GRID),
+            Math.floorDiv(minZ, GRID),
+            Math.floorDiv(maxX - 1, GRID) + 1,
+            Math.floorDiv(maxY - 1, GRID) + 1,
+            Math.floorDiv(maxZ - 1, GRID) + 1);
     }
 
     /** Split a region in two along its longest axis, on a block boundary. */

@@ -17,7 +17,6 @@ import net.minecraft.util.EnumChatFormatting;
 import net.minecraft.util.MovingObjectPosition;
 import net.minecraft.util.Vec3;
 import net.minecraft.world.World;
-import net.minecraftforge.common.util.ForgeDirection;
 
 import com.creativemd.littletiles.LittleTiles;
 import com.creativemd.littletiles.common.tileentity.TileEntityLittleTiles;
@@ -467,12 +466,13 @@ public class CommandLTImport extends CommandBase {
     }
 
     /**
-     * Where the model's 0,0,0 corner should land.
+     * Where the model's 0,0,0 corner should land: the block above the one being aimed at.
      *
-     * Offset by the hit face's normal, matching how right-clicking a block places against
-     * it rather than inside it — aim at the ground and the model sits on top, aim at a
-     * wall and it sits in front. Replaceable targets (air, tall grass, snow layers) are
-     * used as-is, since there is nothing to sit on top of.
+     * Deliberately not the hit face's normal. Following the face would make the model's
+     * footprint depend on which side you happened to click, so aiming at a wall would
+     * stand it off sideways. Always going up keeps the model upright and its position
+     * predictable regardless of view angle. Replaceable targets (tall grass, snow layers)
+     * are used as-is so the model still sits on the ground rather than hovering above it.
      */
     private int[] placementOrigin(ICommandSender sender) {
         MovingObjectPosition hit = lookingAt(sender);
@@ -483,9 +483,7 @@ public class CommandLTImport extends CommandBase {
         if (target != null && target.isReplaceable(world, hit.blockX, hit.blockY, hit.blockZ)) {
             return new int[] { hit.blockX, hit.blockY, hit.blockZ };
         }
-
-        ForgeDirection face = ForgeDirection.getOrientation(hit.sideHit);
-        return new int[] { hit.blockX + face.offsetX, hit.blockY + face.offsetY, hit.blockZ + face.offsetZ };
+        return new int[] { hit.blockX, hit.blockY + 1, hit.blockZ };
     }
 
     private void info(ICommandSender sender, String message) {

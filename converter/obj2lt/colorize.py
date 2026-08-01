@@ -51,17 +51,26 @@ def _vertex_colors(mesh: trimesh.Trimesh) -> np.ndarray | None:
 def sample_colors(
     model: VoxelModel,
     levels: int = 32,
-    default: tuple[int, int, int] = DEFAULT_COLOR,
+    default: tuple[int, int, int] | None = None,
 ) -> np.ndarray:
     """Return a packed 0xRRGGBB int per voxel of ``model``.
 
     Each voxel centre is projected to its nearest point on the mesh surface, then the
-    hit triangle's vertex colours are barycentrically interpolated. Meshes with no
-    usable colour data fall back to a flat ``default``.
+    hit triangle's vertex colours are barycentrically interpolated.
+
+    ``default`` overrides the result for meshes that carry no real colour variation.
+    That case is more common than it looks: trimesh hands back uniform grey
+    ``ColorVisuals`` for a plain ``v x y z`` .obj, so "has colours" is not the same
+    question as "has colours worth sampling". Models with actual per-vertex or textured
+    colour ignore ``default``.
     """
     n = len(model.indices)
     vcolors = _vertex_colors(model.mesh)
-    if vcolors is None:
+    flat = vcolors is None or len(np.unique(vcolors, axis=0)) <= 1
+
+    if flat:
+        if default is None:
+            default = tuple(vcolors[0].astype(np.uint8)) if vcolors is not None else DEFAULT_COLOR
         rgb = np.tile(np.array(default, dtype=np.uint8), (n, 1))
         return pack_rgb(quantize(rgb, levels))
 

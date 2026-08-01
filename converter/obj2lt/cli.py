@@ -19,6 +19,19 @@ WARN_TILES_PER_BLOCK = 400
 """Above this many tiles in a single block, framerate starts to suffer noticeably."""
 
 
+def parse_color(value: str) -> tuple[int, int, int]:
+    parts = value.split(",")
+    if len(parts) != 3:
+        raise argparse.ArgumentTypeError(f"expected R,G,B, got {value!r}")
+    try:
+        channels = tuple(int(p) for p in parts)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected three integers, got {value!r}") from None
+    if not all(0 <= c <= 255 for c in channels):
+        raise argparse.ArgumentTypeError(f"channels must be 0-255, got {value!r}")
+    return channels
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="obj2lt", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -42,6 +55,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=32,
         help="colour levels per channel; lower merges more aggressively (default: 32)",
     )
+    convert.add_argument(
+        "--color",
+        type=parse_color,
+        help="flat R,G,B for models with no colour variation; ignored if the model is really coloured",
+    )
     convert.add_argument("--block", default=DEFAULT_BLOCK, help=f"base block to tint (default: {DEFAULT_BLOCK})")
     convert.add_argument("--meta", type=int, default=DEFAULT_META, help="base block metadata")
     convert.add_argument("--max-tiles", type=int, default=0, help="fail if the merged tile count exceeds this")
@@ -57,7 +75,7 @@ def build_parser() -> argparse.ArgumentParser:
 def cmd_convert(args: argparse.Namespace) -> int:
     mesh = load_mesh(args.model, up=args.up)
     voxels = voxelize(mesh, height_blocks=args.height, pitch=args.pitch, solid=args.solid)
-    colors = sample_colors(voxels, levels=args.quantize)
+    colors = sample_colors(voxels, levels=args.quantize, default=args.color)
     boxes = greedy_boxes(voxels.indices, colors, pitch=voxels.pitch)
 
     model = LtModel(

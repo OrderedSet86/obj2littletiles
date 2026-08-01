@@ -65,11 +65,26 @@ Drop the `.ltmodel` into `<instance>/config/obj2littletiles/`, then in game:
 
 The model's **minimum corner** lands on the origin block, extending +X/+Y/+Z from there.
 
-For `place` without explicit coordinates, the origin is the block *against* the face you
-are aiming at, the same way right-clicking places a block — aim at the ground and the
-model sits on top of it, aim at a wall and it sits in front. Aiming at something
-replaceable (air, tall grass, a snow layer) uses that block directly. Pass explicit
+For `place` without explicit coordinates, the origin is the block **directly above** the
+one you are aiming at, so the model always lands upright and in the same spot regardless
+of which face you happened to click. Aiming at something replaceable (tall grass, a snow
+layer) uses that block directly, so the model still sits on the ground. Pass explicit
 `x y z` when you want the corner at an exact spot.
+
+## Resizing
+
+Size is fixed at conversion time — re-run `convert` with a different `--height` and
+overwrite the `.ltmodel`:
+
+```sh
+.venv/bin/obj2lt convert model.obj --height 12 -o <instance>/config/obj2littletiles/model.ltmodel
+```
+
+Then `/ltimport place model` again. There is no in-game resize: the LittleTiles grid is
+fixed at 16 subdivisions per block, so changing size means re-voxelizing against that grid.
+Scaling the boxes in-place would only work for whole-number factors, and even then it just
+makes the existing voxels chunkier rather than adding detail. Re-converting is both more
+accurate and about as fast.
 
 **`place` is the path to prefer.** It writes tiles directly server-side, so it works at
 any model size.

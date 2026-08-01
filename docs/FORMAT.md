@@ -130,6 +130,28 @@ pack, so a large blueprint crashes on real GTNH exactly the same way.
 which gzips, so the budget applies to the **compressed** size. Tile NBT compresses roughly
 tenfold.
 
+### The minimum-seeding bug
+
+`ItemRecipe.getSize` and `PlacementHelper.getInternalOffset` both start their minima at
+`LittleTile.maxPos`, which is **16**, not at a large sentinel:
+
+```java
+byte minX = LittleTile.maxPos;     // == 16
+...
+minX = (byte) Math.min(minX, tile.box.minX);
+```
+
+So a blueprint whose content never reaches below unit 16 on some axis gets that minimum
+clamped to 16, and both its reported size and its placement offset come out wrong.
+
+`TileBuilder.tighten` avoids this by shrinking every piece to the block-aligned bounding
+box of its own content before serialising. That guarantees each axis has content in its
+first block, i.e. a local minimum in `0..15`, which keeps both methods honest.
+`verifyblueprint` compares `ItemRecipe.getSize` against each piece's true extent and
+reports any disagreement as `size-overflowed`.
+
+---
+
 `TileBuilder.MAX_PIECE_BYTES` is therefore the real constraint on piece size, not the
 block extent. `blueprintPieces` seeds a regular grid at the requested piece size, measures
 each piece's compressed NBT, and recursively halves any piece over budget along its
