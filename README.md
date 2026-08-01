@@ -176,6 +176,27 @@ missing; malformed manifest lines are reported with their line numbers either wa
 The automatic player-facing yaw is **not** applied in batch mode — a scene's orientation
 comes from the manifest, not from where you happen to be standing.
 
+### A worked example: an Endfield city block
+
+`examples/build_city_block.py` builds a scene from Endfield HLOD0 cluster exports.
+
+Each exported cluster is centred on its own origin — the true world transform lives in
+streaming data that has not been decoded. But the filename carries a grid cell,
+`S_HLOD0_<gx>_<gy>_Cluster_<hash>`, and HLOD0's grid is 50x49 against HLOD1's 25x24, so
+its cells are half HLOD1's 125 m: **62.5 m**. Placing one cluster per cell reproduces the
+layout at cell granularity with nothing overlapping. Several clusters from the *same* cell
+would pile up, since the intra-cell offset is exactly what is missing.
+
+```sh
+converter/.venv/bin/python examples/build_city_block.py \
+    --cells 22,28 24,30 --scale 1.0 --pitch 8 \
+    -o <instance>/config/obj2littletiles/
+```
+
+`--scale 1.0` is one block per metre, which matches Minecraft's own human scale.
+`--pitch 8` is half-block detail: at full 1/16 resolution a 70x46x84 m block would be a
+billion-cell voxel grid, and architecture has little sub-half-block detail to lose.
+
 ## Resizing
 
 Size is fixed at conversion time — re-run `convert` with a different `--height` and
