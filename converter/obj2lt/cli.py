@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 
 from . import GRID
-from .colorize import sample_colors
+from .colorize import reduce_colors, sample_colors
 from .ltmodel import DEFAULT_BLOCK, DEFAULT_META, LtModel
 from .merge import greedy_boxes, tiles_per_block
 from .preview import render
@@ -30,6 +30,16 @@ def parse_color(value: str) -> tuple[int, int, int]:
     if not all(0 <= c <= 255 for c in channels):
         raise argparse.ArgumentTypeError(f"channels must be 0-255, got {value!r}")
     return channels
+
+
+def parse_rotation(value: str) -> tuple[float, float, float]:
+    parts = value.split(",")
+    if len(parts) != 3:
+        raise argparse.ArgumentTypeError(f"expected X,Y,Z degrees, got {value!r}")
+    try:
+        return tuple(float(p) for p in parts)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected three numbers, got {value!r}") from None
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -56,6 +66,24 @@ def build_parser() -> argparse.ArgumentParser:
         help="colour levels per channel; lower merges more aggressively (default: 32)",
     )
     convert.add_argument(
+        "--colors",
+        type=int,
+        help="reduce to this many median-cut palette colours instead of using --quantize",
+    )
+    convert.add_argument(
+        "--dither",
+        action="store_true",
+        help="Floyd-Steinberg error diffusion; keeps texture detail a flat palette bands "
+        "away, at the cost of several times more tiles",
+    )
+    convert.add_argument(
+        "--rotate",
+        type=parse_rotation,
+        default=(0.0, 0.0, 0.0),
+        help="extra X,Y,Z rotation in degrees, applied after --up (e.g. 90,0,0 to stand "
+        "up a face-down export)",
+    )
+    convert.add_argument(
         "--color",
         type=parse_color,
         help="flat R,G,B for models with no colour variation; ignored if the model is really coloured",
@@ -73,9 +101,17 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def cmd_convert(args: argparse.Namespace) -> int:
-    mesh = load_mesh(args.model, up=args.up)
+    mesh = load_mesh(args.model, up=args.up, rotate=args.rotate)
     voxels = voxelize(mesh, height_blocks=args.height, pitch=args.pitch, solid=args.solid)
-    colors = sample_colors(voxels, levels=args.quantize, default=args.color)
+
+    rgb = sample_colors(voxels, default=args.color)
+    colors = reduce_colors(
+        rgb,
+        voxels.indices,
+        levels=args.quantize,
+        colors=args.colors,
+        use_dither=args.dither,
+    )
     boxes = greedy_boxes(voxels.indices, colors, pitch=voxels.pitch)
 
     model = LtModel(
@@ -88,6 +124,7 @@ def cmd_convert(args: argparse.Namespace) -> int:
     voxel_count = len(voxels.indices)
     size_x, size_y, size_z = model.size
     print(f"{args.model.name}: {voxel_count} voxels -> {len(boxes)} tiles ({voxel_count / len(boxes):.1f}x merge)")
+    print(f"  distinct colours: {len(np.unique(boxes[:, 6]))}" + (" (dithered)" if args.dither else ""))
     print(f"  size: {size_x}x{size_y}x{size_z} in 1/16 units ({size_x / GRID:.1f}x{size_y / GRID:.1f}x{size_z / GRID:.1f} blocks)")
 
     per_block = tiles_per_block(boxes)

@@ -5,7 +5,7 @@ import gzip
 import numpy as np
 import pytest
 
-from obj2lt.colorize import NEAR_WHITE, WHITE, pack_rgb, quantize
+from obj2lt.colorize import NEAR_WHITE, WHITE, pack_rgb, quantize_levels
 from obj2lt.ltmodel import DEFAULT_BLOCK, LtModel, load
 
 
@@ -70,7 +70,7 @@ def test_white_is_never_emitted():
 
 def test_quantize_snaps_to_levels():
     rgb = np.array([[0, 127, 255]], dtype=np.uint8)
-    assert quantize(rgb, 2).tolist() == [[0, 0, 255]]
-    assert quantize(rgb, 256).tolist() == [[0, 127, 255]]
+    assert quantize_levels(rgb, 2).tolist() == [[0, 0, 255]]
+    assert quantize_levels(rgb, 256).tolist() == [[0, 127, 255]]
     with pytest.raises(ValueError):
-        quantize(rgb, 1)
+        quantize_levels(rgb, 1)

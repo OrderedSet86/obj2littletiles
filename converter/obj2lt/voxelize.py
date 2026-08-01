@@ -50,8 +50,16 @@ def _as_color_visual(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
     return mesh
 
 
-def load_mesh(path, up: str = "y") -> trimesh.Trimesh:
-    """Load an .obj (or anything trimesh reads) as a single colour-carrying mesh."""
+def load_mesh(
+    path,
+    up: str = "y",
+    rotate: tuple[float, float, float] = (0.0, 0.0, 0.0),
+) -> trimesh.Trimesh:
+    """Load an .obj (or anything trimesh reads) as a single colour-carrying mesh.
+
+    ``rotate`` applies extra X, Y, Z degrees after the ``up`` correction — the fix for
+    exports that are lying face down or facing the wrong way in model space.
+    """
     loaded = trimesh.load(path, process=False)
 
     if isinstance(loaded, trimesh.Scene):
@@ -69,6 +77,12 @@ def load_mesh(path, up: str = "y") -> trimesh.Trimesh:
         mesh.apply_transform(trimesh.transformations.rotation_matrix(-np.pi / 2, [1, 0, 0]))
     elif up != "y":
         raise ValueError(f"--up must be 'y' or 'z', got {up!r}")
+
+    for axis, degrees in enumerate(rotate):
+        if degrees:
+            direction = [0.0, 0.0, 0.0]
+            direction[axis] = 1.0
+            mesh.apply_transform(trimesh.transformations.rotation_matrix(np.radians(degrees), direction))
 
     return mesh
 

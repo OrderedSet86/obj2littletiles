@@ -7,7 +7,7 @@ failure modes that every other test happily passes.
 import numpy as np
 
 from obj2lt import GRID
-from obj2lt.colorize import sample_colors
+from obj2lt.colorize import reduce_colors, sample_colors
 from obj2lt.merge import expand_boxes, greedy_boxes
 from obj2lt.preview import VIEWS, silhouette
 from obj2lt.voxelize import load_mesh, voxelize
@@ -16,7 +16,8 @@ from obj2lt.voxelize import load_mesh, voxelize
 def convert(path, height, **kwargs):
     mesh = load_mesh(path)
     voxels = voxelize(mesh, height_blocks=height, **kwargs)
-    colors = sample_colors(voxels, levels=kwargs.get("levels", 32))
+    rgb = sample_colors(voxels)
+    colors = reduce_colors(rgb, voxels.indices, levels=kwargs.get("levels", 32))
     return voxels, greedy_boxes(voxels.indices, colors, pitch=voxels.pitch)
 
 
@@ -72,7 +73,7 @@ def test_boxes_cover_the_source_mesh_silhouette(sphere_obj):
 
 def test_merge_of_a_real_model_is_lossless(sphere_obj):
     voxels, boxes = convert(sphere_obj, 2)
-    colors = sample_colors(voxels, levels=32)
+    colors = reduce_colors(sample_colors(voxels), voxels.indices, levels=32)
     expected = {tuple(int(v) for v in idx): int(c) for idx, c in zip(voxels.indices, colors)}
     assert expand_boxes(boxes) == expected
 
@@ -80,8 +81,8 @@ def test_merge_of_a_real_model_is_lossless(sphere_obj):
 def test_quantization_reduces_tile_count(sphere_obj):
     mesh = load_mesh(sphere_obj)
     voxels = voxelize(mesh, height_blocks=3)
-    coarse = greedy_boxes(voxels.indices, sample_colors(voxels, levels=4))
-    fine = greedy_boxes(voxels.indices, sample_colors(voxels, levels=256))
+    coarse = greedy_boxes(voxels.indices, reduce_colors(sample_colors(voxels), voxels.indices, levels=4))
+    fine = greedy_boxes(voxels.indices, reduce_colors(sample_colors(voxels), voxels.indices, levels=256))
     assert len(coarse) < len(fine)
 
 
@@ -90,21 +91,83 @@ def test_flat_color_override_applies_to_uncoloured_models(tmp_path):
     look at colour *variation*, not merely at whether a visual exists."""
     import trimesh
 
-    from obj2lt.colorize import sample_colors
-    from obj2lt.voxelize import load_mesh, voxelize
+    from obj2lt.colorize import pack_rgb
 
     path = tmp_path / "plain.obj"
     trimesh.creation.box(extents=(1, 1, 1)).export(path)
 
     voxels = voxelize(load_mesh(path), height_blocks=1)
-    # levels=256 disables quantization, which otherwise snaps the override too.
-    assert set(sample_colors(voxels, levels=256, default=(120, 30, 200)).tolist()) == {0x781EC8}
+    assert set(pack_rgb(sample_colors(voxels, default=(120, 30, 200))).tolist()) == {0x781EC8}
 
 
 def test_flat_color_override_ignored_for_coloured_models(sphere_obj):
-    from obj2lt.colorize import sample_colors
-    from obj2lt.voxelize import load_mesh, voxelize
+    from obj2lt.colorize import pack_rgb
 
     voxels = voxelize(load_mesh(sphere_obj), height_blocks=2)
-    colors = sample_colors(voxels, default=(120, 30, 200))
+    colors = pack_rgb(sample_colors(voxels, default=(120, 30, 200)))
     assert len(set(colors.tolist())) > 1
+
+
+def test_palette_limits_distinct_colours(sphere_obj):
+    voxels = voxelize(load_mesh(sphere_obj), height_blocks=3)
+    rgb = sample_colors(voxels)
+    packed = reduce_colors(rgb, voxels.indices, colors=8)
+    assert len(set(packed.tolist())) <= 8
+
+
+def test_dither_preserves_more_detail_than_flat_quantization(sphere_obj):
+    """Dithering trades tile count for apparent colour depth: with the same tiny palette
+    it should reproduce the original colours more closely, and cost more tiles doing it."""
+    voxels = voxelize(load_mesh(sphere_obj), height_blocks=2)
+    rgb = sample_colors(voxels).astype(float)
+
+    flat = reduce_colors(sample_colors(voxels), voxels.indices, colors=4)
+    dithered = reduce_colors(sample_colors(voxels), voxels.indices, colors=4, use_dither=True)
+
+    def unpack(packed):
+        packed = np.asarray(packed)
+        return np.stack([(packed >> 16) & 0xFF, (packed >> 8) & 0xFF, packed & 0xFF], axis=1).astype(float)
+
+    # Compare against a locally averaged reconstruction: dithering is only better when
+    # neighbouring voxels are allowed to average out, which is how the eye sees it.
+    grid_flat = np.zeros((*(voxels.indices.max(axis=0) + 1), 3))
+    grid_dith = np.zeros_like(grid_flat)
+    grid_src = np.zeros_like(grid_flat)
+    cells = tuple(voxels.indices.T)
+    grid_flat[cells] = unpack(flat)
+    grid_dith[cells] = unpack(dithered)
+    grid_src[cells] = rgb
+
+    def blurred_error(grid):
+        error = 0.0
+        for shift in (0, 1):
+            a = grid[shift:] if shift else grid
+            b = grid_src[shift:] if shift else grid_src
+            error += np.abs(a.mean(axis=(0, 1)) - b.mean(axis=(0, 1))).sum()
+        return error
+
+    assert blurred_error(grid_dith) < blurred_error(grid_flat)
+
+    dithered_boxes = greedy_boxes(voxels.indices, dithered)
+    flat_boxes = greedy_boxes(voxels.indices, flat)
+    assert len(dithered_boxes) > len(flat_boxes)
+
+
+def test_rotate_swaps_axes(box_obj):
+    """A 90 degree X rotation trades the model's Y and Z extents.
+
+    Asserted on the mesh rather than the voxel grid: voxelize scales by the Y extent, so
+    rotating also changes the scale factor and the voxel sizes are not comparable.
+    """
+    upright = load_mesh(box_obj).extents
+    tipped = load_mesh(box_obj, rotate=(90, 0, 0)).extents
+
+    np.testing.assert_allclose(upright, (1.0, 2.0, 0.5), atol=1e-6)
+    np.testing.assert_allclose(tipped, (1.0, 0.5, 2.0), atol=1e-6)
+
+
+def test_rotate_is_applied_after_up_correction(box_obj):
+    """--up z then --rotate must compose, not fight: z-up turns (1,2,0.5) into (1,0.5,2),
+    and a further 90 degrees about X brings it back to (1,2,0.5)."""
+    both = load_mesh(box_obj, up="z", rotate=(90, 0, 0)).extents
+    np.testing.assert_allclose(both, (1.0, 2.0, 0.5), atol=1e-6)

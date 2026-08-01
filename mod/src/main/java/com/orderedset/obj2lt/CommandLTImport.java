@@ -97,15 +97,29 @@ public class CommandLTImport extends CommandBase {
 
     /** Directly writes the tiles into the world. No item, no packet-size ceiling. */
     private void doPlace(ICommandSender sender, String[] args) throws Exception {
-        if (args.length < 2) throw new WrongUsageException("/ltimport place <name> [x y z]");
+        if (args.length < 2) {
+            throw new WrongUsageException("/ltimport place <name> [x y z] [rx=deg] [ry=deg] [rz=deg]");
+        }
 
-        ModelFile model = ModelFile.read(args[1]);
+        List<String> positional = new ArrayList<String>();
+        Map<String, String> options = new HashMap<String, String>();
+        for (int i = 2; i < args.length; i++) {
+            int equals = args[i].indexOf('=');
+            if (equals > 0) {
+                options.put(args[i].substring(0, equals).toLowerCase(), args[i].substring(equals + 1));
+            } else {
+                positional.add(args[i]);
+            }
+        }
+
+        ModelFile model = ModelFile.read(args[1]).rotated(resolveRotation(sender, options));
         Block block = TileBuilder.resolveBlock(model);
         World world = sender.getEntityWorld();
 
         int[] origin;
-        if (args.length >= 5) {
-            origin = new int[] { parseInt(sender, args[2]), parseInt(sender, args[3]), parseInt(sender, args[4]) };
+        if (positional.size() >= 3) {
+            origin = new int[] { parseInt(sender, positional.get(0)), parseInt(sender, positional.get(1)),
+                parseInt(sender, positional.get(2)) };
         } else {
             origin = placementOrigin(sender);
             if (origin == null) {
@@ -169,9 +183,22 @@ public class CommandLTImport extends CommandBase {
      * an exception, but survived construction with the exact boxes and colours intended.
      */
     private void doVerify(ICommandSender sender, String[] args) throws Exception {
-        if (args.length < 5) throw new WrongUsageException("/ltimport verify <name> <x> <y> <z>");
+        if (args.length < 5) {
+            throw new WrongUsageException("/ltimport verify <name> <x> <y> <z> [rx=deg] [ry=deg] [rz=deg]");
+        }
 
-        ModelFile model = ModelFile.read(args[1]);
+        // Explicit rotation only, never the automatic player-facing yaw: verify has no way
+        // to know which direction the placer was looking, so guessing would report false
+        // failures on a correctly placed model.
+        Map<String, String> options = new HashMap<String, String>();
+        for (int i = 5; i < args.length; i++) {
+            int equals = args[i].indexOf('=');
+            if (equals > 0) options.put(args[i].substring(0, equals).toLowerCase(), args[i].substring(equals + 1));
+        }
+        Rotation rotation = Rotation
+            .ofDegrees(optionDegrees(options, "rx"), optionDegrees(options, "ry"), optionDegrees(options, "rz"));
+
+        ModelFile model = ModelFile.read(args[1]).rotated(rotation);
         World world = sender.getEntityWorld();
         int ox = parseInt(sender, args[2]), oy = parseInt(sender, args[3]), oz = parseInt(sender, args[4]);
 
@@ -443,6 +470,39 @@ public class CommandLTImport extends CommandBase {
                 biggest,
                 TileBuilder.MAX_PIECE_BYTES));
         info(sender, "Sneak while placing. Piece names carry their x,y,z block offset from the model origin.");
+    }
+
+    /**
+     * Work out the model rotation for a place command.
+     *
+     * By default the model is yawed so its north (-Z) side faces the player, which keeps
+     * a statue looking at whoever placed it regardless of where they stand. An explicit
+     * {@code ry=} replaces that rather than adding to it, so the value the user typed is
+     * the value they get. {@code rx=}/{@code rz=} are always extra — there is nothing
+     * automatic to override on those axes, and they are what stands up a face-down
+     * export.
+     */
+    private Rotation resolveRotation(ICommandSender sender, Map<String, String> options) {
+        int rx = optionDegrees(options, "rx");
+        int rz = optionDegrees(options, "rz");
+
+        if (options.containsKey("ry")) {
+            return Rotation.ofDegrees(rx, optionDegrees(options, "ry"), rz);
+        }
+
+        Rotation base = Rotation.ofDegrees(rx, 0, rz);
+        if (!(sender instanceof EntityPlayerMP)) return base;
+        return base.withYaw(Rotation.facing(((EntityPlayerMP) sender).rotationYaw));
+    }
+
+    private int optionDegrees(Map<String, String> options, String key) {
+        String value = options.get(key);
+        if (value == null) return 0;
+        try {
+            return Integer.parseInt(value);
+        } catch (NumberFormatException e) {
+            throw new WrongUsageException(key + " must be a whole number of degrees, got " + value);
+        }
     }
 
     /** Server-side raytrace to whatever block the sender is looking at. */

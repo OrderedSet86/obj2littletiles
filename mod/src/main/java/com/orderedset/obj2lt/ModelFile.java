@@ -45,6 +45,21 @@ public class ModelFile {
         return boxes.length / STRIDE;
     }
 
+    /** A copy of this model turned by whole quarter turns. */
+    public ModelFile rotated(Rotation rotation) {
+        if (rotation.isIdentity()) return this;
+
+        int[] size = rotation.applyToSize(sizeX, sizeY, sizeZ);
+        return new ModelFile(
+            name,
+            block,
+            meta,
+            rotation.apply(boxes, sizeX, sizeY, sizeZ),
+            size[0],
+            size[1],
+            size[2]);
+    }
+
     public static List<String> list() {
         List<String> names = new ArrayList<String>();
         File[] files = Obj2LT.modelDir.listFiles();

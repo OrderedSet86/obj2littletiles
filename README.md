@@ -43,6 +43,10 @@ Useful flags:
 | `--solid` | Fill the interior. Default is a hollow shell. |
 | `--pitch N` | Coarsen resolution: 1 = 1/16 block, 2 = 1/8, ... The main tile-count lever. |
 | `--quantize N` | Colour levels per channel (default 32). Lower merges more aggressively. |
+| `--colors N` | Reduce to an N-entry median-cut palette instead of `--quantize`. |
+| `--dither` | Floyd–Steinberg error diffusion in 3D. See the note below. |
+| `--color R,G,B` | Flat colour for models with no colour variation. Ignored if the model is really coloured. |
+| `--rotate X,Y,Z` | Extra degrees applied after `--up`, e.g. `90,0,0` to stand up a face-down export. |
 | `--max-tiles N` | Fail rather than emit more than N tiles. |
 | `--preview out.png` | Orthographic front/side/top render, so you can check before going in-game. |
 
@@ -57,6 +61,7 @@ Drop the `.ltmodel` into `<instance>/config/obj2littletiles/`, then in game:
 /ltimport list                      list available models
 /ltimport place <name>              place at the block you're looking at
 /ltimport place <name> <x> <y> <z>  place at explicit coordinates
+/ltimport place <name> [x y z] rx=90 ry=180 rz=0    rotate in quarter turns
 /ltimport give <name> [pieceBlocks] blueprint items into your inventory
 /ltimport chest <name> [pieceBlocks] blueprint items into the container you're looking at
 /ltimport verify <name> <x> <y> <z>  read the placed tiles back and diff against the file
@@ -70,6 +75,24 @@ one you are aiming at, so the model always lands upright and in the same spot re
 of which face you happened to click. Aiming at something replaceable (tall grass, a snow
 layer) uses that block directly, so the model still sits on the ground. Pass explicit
 `x y z` when you want the corner at an exact spot.
+
+## Rotation
+
+By default `place` yaws the model so its **north (−Z) side faces you**, so a statue looks
+back at whoever placed it no matter where they stand.
+
+Override with `rx=`, `ry=`, `rz=` in whole multiples of 90 degrees. An explicit `ry=`
+*replaces* the automatic facing rather than adding to it, so `ry=0` pins the model to its
+authored orientation. `rx=`/`rz=` are always applied on top — `rx=90` is what stands up an
+export that is lying face down.
+
+Only quarter turns are accepted. Boxes are axis-aligned integers on a fixed 1/16 grid, so
+any other angle would have to re-voxelize to avoid tearing the model into gaps and
+overlaps; for those, use the converter's `--rotate`, which rotates the mesh before
+voxelizing and so handles arbitrary angles cleanly.
+
+`verify` accepts the same `rx=`/`ry=`/`rz=` tokens, but never applies the automatic
+facing — it has no way to know which way the placer was looking.
 
 ## Resizing
 
@@ -111,6 +134,24 @@ Counter-intuitive but worth knowing: **a solid single-colour model is cheaper th
 textured shell.** Greedy meshing collapses uniform interiors into a handful of huge slabs,
 while colour boundaries fragment every run on a shell. If a conversion is too heavy, lower
 `--quantize` before reaching for `--pitch`.
+
+## A note on dithering
+
+`--dither` implements Floyd–Steinberg error diffusion generalised to 3D: voxels are walked
+in scan order and each one's quantization error is spread over the neighbours that come
+later, weighted by inverse distance.
+
+It matters far less here than it does in [mapartcraft](https://github.com/rebane2001/mapartcraft),
+and it is worth understanding why before reaching for it. Map art is forced onto a fixed
+palette of about 62 block colours, so dithering is the only way to suggest a colour that
+isn't in the palette. LittleTiles tints each tile with an arbitrary 24-bit RGB value, so
+there is no forced palette — `--quantize`/`--colors` exist to cut *tile count*, not because
+the colours are unavailable.
+
+So dithering only helps when you have deliberately squeezed the palette small and want the
+lost gradient back. On a low-contrast source like the jade marble statue, 24 colours is
+already indistinguishable from the original with or without it. Reach for `--dither` when a
+small `--colors` value is visibly banding, not by default.
 
 ## Building the mod
 
