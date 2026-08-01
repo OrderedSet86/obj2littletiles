@@ -150,11 +150,17 @@ statue_body,120,68,-340,0,90,0
 Then in game:
 
 ```
-/ltimport batch scene                    dry run — totals, distinct models, missing files
-/ltimport batch scene only=statue        restrict to names with that prefix
-/ltimport batch scene go limit=20        place the first 20
-/ltimport batch scene go                 place everything
+/ltimport batch scene                     dry run — totals, distinct models, missing files
+/ltimport batch scene only=statue         restrict to names with that prefix
+/ltimport batch scene go limit=20         place the first 20
+/ltimport batch scene go at=500,70,500    shift the whole scene by that offset
+/ltimport batch scene go origin=here      ...or to the block you are looking at
+/ltimport batch scene go                  place everything at its manifest coordinates
 ```
+
+Manifest coordinates are **absolute** and ignore where you are standing, because a scene's
+layout belongs to the manifest. `at=` and `origin=here` shift the scene as a unit, which is
+what you want when an extractor's coordinates are in the source game's world space.
 
 It dry-runs unless you add `go`, because a scene manifest can easily describe more tiles
 than a world will render and every placement is a destructive edit. The dry run reports

@@ -20,6 +20,7 @@ import net.minecraft.util.EnumChatFormatting;
 import net.minecraft.util.MovingObjectPosition;
 import net.minecraft.util.Vec3;
 import net.minecraft.world.World;
+import net.minecraft.world.gen.ChunkProviderServer;
 
 import com.creativemd.littletiles.LittleTiles;
 import com.creativemd.littletiles.common.tileentity.TileEntityLittleTiles;
@@ -166,6 +167,15 @@ public class CommandLTImport extends CommandBase {
         int outOfRange = 0;
         int noTileEntity = 0;
 
+        // Chunks must be loaded explicitly. ChunkProviderServer.provideChunk hands back
+        // defaultEmptyChunk for anything not already loaded once the server has finished
+        // starting, and an EmptyChunk swallows writes without complaint — so setBlock into
+        // unloaded terrain silently does nothing. Near spawn it happens to work, which is
+        // what made this look intermittent.
+        ChunkProviderServer provider = world.getChunkProvider() instanceof ChunkProviderServer
+            ? (ChunkProviderServer) world.getChunkProvider()
+            : null;
+
         for (TileBuilder.BlockCell cell : TileBuilder.splitByBlock(model)) {
             int x = ox + cell.x;
             int y = oy + cell.y;
@@ -175,6 +185,8 @@ public class CommandLTImport extends CommandBase {
                 outOfRange++;
                 continue;
             }
+
+            if (provider != null) provider.loadChunk(x >> 4, z >> 4);
 
             boolean set = world.setBlock(x, y, z, LittleTiles.blockTile, 0, 2);
             TileEntity tileEntity = world.getTileEntity(x, y, z);
@@ -213,7 +225,8 @@ public class CommandLTImport extends CommandBase {
      */
     private void doBatch(ICommandSender sender, String[] args) throws Exception {
         if (args.length < 2) {
-            throw new WrongUsageException("/ltimport batch <manifest> [go] [limit=N] [only=prefix]");
+            throw new WrongUsageException(
+                "/ltimport batch <manifest> [go] [at=x,y,z|origin=here] [limit=N] [only=prefix]");
         }
 
         Map<String, String> options = new HashMap<String, String>();
@@ -226,6 +239,24 @@ public class CommandLTImport extends CommandBase {
 
         int limit = options.containsKey("limit") ? Integer.parseInt(options.get("limit")) : Integer.MAX_VALUE;
         String only = options.get("only");
+
+        // Manifest coordinates are absolute by default, since a scene's layout belongs to
+        // the manifest rather than to wherever the player is standing. But an extractor's
+        // coordinates are in the source game's world space, which is rarely where you want
+        // the thing in Minecraft, so the whole scene can be shifted as a unit.
+        int[] shift = new int[] { 0, 0, 0 };
+        if (options.containsKey("at")) {
+            String[] parts = options.get("at").split(",");
+            if (parts.length != 3) throw new WrongUsageException("at= expects x,y,z");
+            for (int i = 0; i < 3; i++) shift[i] = Integer.parseInt(parts[i].trim());
+        } else if ("here".equalsIgnoreCase(options.get("origin"))) {
+            int[] here = placementOrigin(sender);
+            if (here == null) {
+                error(sender, "Look at a block to use origin=here, or pass at=x,y,z.");
+                return;
+            }
+            shift = here;
+        }
 
         Manifest manifest = Manifest.read(args[1]);
         for (String problem : manifest.problems) {
@@ -267,9 +298,9 @@ public class CommandLTImport extends CommandBase {
                     world,
                     model,
                     TileBuilder.resolveBlock(model),
-                    entry.x,
-                    entry.y,
-                    entry.z);
+                    entry.x + shift[0],
+                    entry.y + shift[1],
+                    entry.z + shift[2]);
                 placedTiles += result[0];
                 skippedBlocks += result[2] + result[3];
                 placedModels++;
@@ -284,11 +315,14 @@ public class CommandLTImport extends CommandBase {
             info(
                 sender,
                 String.format(
-                    "Batch %s: placed %d model(s), %d tiles, %d distinct model file(s).",
+                    "Batch %s: placed %d model(s), %d tiles, %d distinct model file(s), offset %d %d %d.",
                     args[1],
                     placedModels,
                     placedTiles,
-                    cache.size()));
+                    cache.size(),
+                    shift[0],
+                    shift[1],
+                    shift[2]));
             if (skippedBlocks > 0) warn(sender, skippedBlocks + " block(s) skipped (outside the world).");
         } else {
             info(
@@ -300,7 +334,8 @@ public class CommandLTImport extends CommandBase {
                     cache.size(),
                     missing.size(),
                     totalTiles));
-            info(sender, "Add 'go' to actually place. limit=N and only=prefix narrow it down first.");
+            info(sender, "Add 'go' to actually place. at=x,y,z or origin=here shifts the whole scene;"
+                + " limit=N and only=prefix narrow it down first.");
         }
     }
 
