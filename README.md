@@ -66,10 +66,20 @@ Drop the `.ltmodel` into `<instance>/config/obj2littletiles/`, then in game:
 The model's **minimum corner** lands on the origin block, extending +X/+Y/+Z from there.
 
 **`place` is the path to prefer.** It writes tiles directly server-side, so it works at
-any model size. `give`/`chest` produce a portable, tradeable artifact you can position by
-hand, but each piece is capped at 7 blocks per axis — see
-[docs/FORMAT.md](docs/FORMAT.md#the-7-block-piece-limit) for why — and you must **sneak**
-while placing them.
+any model size.
+
+`give`/`chest` produce a portable, tradeable artifact you can position by hand, but they
+are bounded by two separate limits, both explained in [docs/FORMAT.md](docs/FORMAT.md):
+
+- Placing a blueprint sends the whole stack NBT client→server, and that packet is
+  [hard-capped at 32k](docs/FORMAT.md#the-32k-packet-budget) — going over crashes the game
+  outright, on real GTNH too. Pieces are automatically subdivided to stay under budget, so
+  a detailed model becomes many pieces.
+- Each piece is capped at [7 blocks per axis](docs/FORMAT.md#the-7-block-piece-limit)
+  because the placement offset maths truncates coordinates to a signed byte.
+
+Always **sneak** while placing blueprint pieces — non-sneak placement goes through the
+truncating offset path.
 
 ## Tile count
 

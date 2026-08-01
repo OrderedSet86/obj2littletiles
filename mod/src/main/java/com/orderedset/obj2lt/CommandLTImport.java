@@ -282,8 +282,15 @@ public class CommandLTImport extends CommandBase {
         Map<Long, Integer> actual = new HashMap<Long, Integer>();
         int overflowing = 0;
         int overlaps = 0;
+        int oversized = 0;
+        int biggest = 0;
 
         for (TileBuilder.Piece piece : pieces) {
+            // Placing sends the whole stack in a C17 packet, capped at 32k. See
+            // TileBuilder.MAX_PIECE_BYTES.
+            biggest = Math.max(biggest, piece.bytes);
+            if (piece.bytes > TileBuilder.MAX_PIECE_BYTES) oversized++;
+
             List<LittleTilePreview> previews = ItemRecipe.getPreview(piece.stack);
             if (previews == null) {
                 error(sender, "piece " + piece.stack.getDisplayName() + " has no readable preview");
@@ -333,7 +340,7 @@ public class CommandLTImport extends CommandBase {
 
         String summary = String.format(
             "verifyblueprint %s: %d pieces, %d/%d voxels matched, %d missing, %d extra, %d wrong colour, "
-                + "%d overlapping, %d size-overflowed",
+                + "%d overlapping, %d size-overflowed, %d over packet budget (largest %d/%d bytes)",
             model.name,
             pieces.size(),
             expected.size() - missing - wrongColor,
@@ -342,9 +349,16 @@ public class CommandLTImport extends CommandBase {
             actual.size(),
             wrongColor,
             overlaps,
-            overflowing);
+            overflowing,
+            oversized,
+            biggest,
+            TileBuilder.MAX_PIECE_BYTES);
 
-        if (missing == 0 && actual.isEmpty() && wrongColor == 0 && overlaps == 0 && overflowing == 0) {
+        if (missing == 0 && actual.isEmpty()
+            && wrongColor == 0
+            && overlaps == 0
+            && overflowing == 0
+            && oversized == 0) {
             info(sender, "OK " + summary);
         } else {
             error(sender, "FAIL " + summary);
@@ -414,14 +428,20 @@ public class CommandLTImport extends CommandBase {
         }
         if (toChest) target.markDirty();
 
+        int biggest = 0;
+        for (TileBuilder.Piece piece : pieces) {
+            biggest = Math.max(biggest, piece.bytes);
+        }
+
         info(
             sender,
             String.format(
-                "%s: %d blueprint piece(s), %d tiles total, %d blocks per piece.",
+                "%s: %d blueprint piece(s), %d tiles total, largest piece %d bytes (budget %d).",
                 model.name,
                 pieces.size(),
                 model.count(),
-                pieceBlocks));
+                biggest,
+                TileBuilder.MAX_PIECE_BYTES));
         info(sender, "Sneak while placing. Piece names carry their x,y,z block offset from the model origin.");
     }
 

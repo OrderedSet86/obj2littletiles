@@ -1,6 +1,10 @@
 package com.orderedset.obj2lt;
 
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -9,6 +13,7 @@ import net.minecraft.block.Block;
 import net.minecraft.block.BlockAir;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
+import net.minecraft.nbt.CompressedStreamTools;
 import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.util.Vec3;
 
@@ -40,6 +45,18 @@ public class TileBuilder {
      * offset. 7 blocks keeps a comfortable margin.
      */
     public static final int MAX_PIECE_UNITS = 7 * GRID;
+
+    /**
+     * Byte budget for one blueprint piece's compressed stack NBT.
+     *
+     * Placing a blueprint sends the whole ItemStack from client to server in a
+     * LittlePlacePacket, and C17PacketCustomPayload's constructor throws
+     * "Payload may not be larger than 32k" above 32767 bytes. Hodgepodge lifts the
+     * equivalent limit on S3F (server to client) but not on C17, so this bites on real
+     * GTNH too. The margin covers the channel name, discriminator and the packet's other
+     * fields.
+     */
+    public static final int MAX_PIECE_BYTES = 28_000;
 
     /** A model's boxes grouped by the block cell they belong to, in local 0..16 coords. */
     public static class BlockCell {
@@ -145,13 +162,38 @@ public class TileBuilder {
         public final int blockX, blockY, blockZ;
         public final ItemStack stack;
         public final int tiles;
+        public final int bytes;
 
-        Piece(int blockX, int blockY, int blockZ, ItemStack stack, int tiles) {
+        Piece(int blockX, int blockY, int blockZ, ItemStack stack, int tiles, int bytes) {
             this.blockX = blockX;
             this.blockY = blockY;
             this.blockZ = blockZ;
             this.stack = stack;
             this.tiles = tiles;
+            this.bytes = bytes;
+        }
+    }
+
+    /** A half-open block-space region of the model, used while subdividing pieces. */
+    private static class Region {
+
+        final int x0, y0, z0, x1, y1, z1;
+
+        Region(int x0, int y0, int z0, int x1, int y1, int z1) {
+            this.x0 = x0;
+            this.y0 = y0;
+            this.z0 = z0;
+            this.x1 = x1;
+            this.y1 = y1;
+            this.z1 = z1;
+        }
+
+        int blocks(int axis) {
+            return axis == 0 ? x1 - x0 : axis == 1 ? y1 - y0 : z1 - z0;
+        }
+
+        boolean isSingleBlock() {
+            return blocks(0) == 1 && blocks(1) == 1 && blocks(2) == 1;
         }
     }
 
@@ -162,8 +204,7 @@ public class TileBuilder {
      * every coordinate stays inside {@link #MAX_PIECE_UNITS}.
      */
     public static List<Piece> blueprintPieces(ModelFile model, int pieceBlocks) {
-        int span = pieceBlocks * GRID;
-        if (span > MAX_PIECE_UNITS) {
+        if (pieceBlocks * GRID > MAX_PIECE_UNITS) {
             throw new IllegalArgumentException(
                 "piece size " + pieceBlocks + " blocks exceeds the " + (MAX_PIECE_UNITS / GRID)
                     + "-block limit imposed by PlacementHelper's byte truncation");
@@ -175,47 +216,131 @@ public class TileBuilder {
             throw new IllegalStateException("littletiles:multiTiles is not registered");
         }
 
-        Map<Long, List<int[]>> pieces = new HashMap<Long, List<int[]>>();
-        List<long[]> ordered = new ArrayList<long[]>();
+        int blocksX = ceilDiv(model.sizeX, GRID);
+        int blocksY = ceilDiv(model.sizeY, GRID);
+        int blocksZ = ceilDiv(model.sizeZ, GRID);
 
-        for (int i = 0; i < model.boxes.length; i += ModelFile.STRIDE) {
-            int minX = model.boxes[i], minY = model.boxes[i + 1], minZ = model.boxes[i + 2];
-            int maxX = model.boxes[i + 3], maxY = model.boxes[i + 4], maxZ = model.boxes[i + 5];
-            int rgb = model.boxes[i + 6];
-
-            for (int px = minX / span; px <= (maxX - 1) / span; px++) {
-                for (int py = minY / span; py <= (maxY - 1) / span; py++) {
-                    for (int pz = minZ / span; pz <= (maxZ - 1) / span; pz++) {
-                        int[] clipped = new int[] { Math.max(minX - px * span, 0), Math.max(minY - py * span, 0),
-                            Math.max(minZ - pz * span, 0), Math.min(maxX - px * span, span),
-                            Math.min(maxY - py * span, span), Math.min(maxZ - pz * span, span), rgb };
-
-                        long key = (((long) px & 0xFFFFF) << 40) | (((long) py & 0xFFFFF) << 20) | ((long) pz
-                            & 0xFFFFF);
-                        List<int[]> bucket = pieces.get(key);
-                        if (bucket == null) {
-                            bucket = new ArrayList<int[]>();
-                            pieces.put(key, bucket);
-                            ordered.add(new long[] { key, px, py, pz });
-                        }
-                        bucket.add(clipped);
-                    }
+        // Seed the queue with a regular grid, then subdivide anything over budget. Splits
+        // stay on block boundaries so every piece is still placed at a whole-block offset.
+        List<Region> queue = new ArrayList<Region>();
+        for (int x = 0; x < blocksX; x += pieceBlocks) {
+            for (int y = 0; y < blocksY; y += pieceBlocks) {
+                for (int z = 0; z < blocksZ; z += pieceBlocks) {
+                    queue.add(
+                        new Region(
+                            x,
+                            y,
+                            z,
+                            Math.min(x + pieceBlocks, blocksX),
+                            Math.min(y + pieceBlocks, blocksY),
+                            Math.min(z + pieceBlocks, blocksZ)));
                 }
             }
         }
 
-        List<Piece> out = new ArrayList<Piece>(ordered.size());
-        for (long[] entry : ordered) {
-            List<int[]> boxes = pieces.get(entry[0]);
-            ItemStack stack = new ItemStack(multiTiles);
-            stack.setTagCompound(blueprintTag(boxes, block, model.meta));
+        List<Piece> out = new ArrayList<Piece>();
+        while (!queue.isEmpty()) {
+            Region region = queue.remove(queue.size() - 1);
+            List<int[]> boxes = clipBoxes(model, region);
+            if (boxes.isEmpty()) continue;
 
-            int px = (int) entry[1], py = (int) entry[2], pz = (int) entry[3];
-            stack.setStackDisplayName(
-                String.format("%s %02d,%02d,%02d", model.name, px * pieceBlocks, py * pieceBlocks, pz * pieceBlocks));
-            out.add(new Piece(px * pieceBlocks, py * pieceBlocks, pz * pieceBlocks, stack, boxes.size()));
+            NBTTagCompound tag = blueprintTag(boxes, block, model.meta);
+            int bytes = compressedSize(tag);
+
+            if (bytes > MAX_PIECE_BYTES) {
+                if (region.isSingleBlock()) {
+                    throw new IllegalStateException(
+                        String.format(
+                            "block %d,%d,%d alone serialises to %d bytes, over the %d-byte packet budget. "
+                                + "Use /ltimport place, or re-convert with a lower --quantize or higher --pitch.",
+                            region.x0,
+                            region.y0,
+                            region.z0,
+                            bytes,
+                            MAX_PIECE_BYTES));
+                }
+                queue.addAll(halve(region));
+                continue;
+            }
+
+            ItemStack stack = new ItemStack(multiTiles);
+            stack.setTagCompound(tag);
+            stack.setStackDisplayName(String.format("%s %02d,%02d,%02d", model.name, region.x0, region.y0, region.z0));
+            out.add(new Piece(region.x0, region.y0, region.z0, stack, boxes.size(), bytes));
+        }
+
+        // Placement order: bottom-up, then front-to-back, so the user builds upwards.
+        Collections.sort(out, new Comparator<Piece>() {
+
+            @Override
+            public int compare(Piece a, Piece b) {
+                if (a.blockY != b.blockY) return a.blockY - b.blockY;
+                if (a.blockX != b.blockX) return a.blockX - b.blockX;
+                return a.blockZ - b.blockZ;
+            }
+        });
+        return out;
+    }
+
+    /** Split a region in two along its longest axis, on a block boundary. */
+    private static List<Region> halve(Region region) {
+        int axis = 0;
+        for (int candidate = 1; candidate < 3; candidate++) {
+            if (region.blocks(candidate) > region.blocks(axis)) axis = candidate;
+        }
+        int mid = region.blocks(axis) / 2;
+
+        List<Region> halves = new ArrayList<Region>(2);
+        if (axis == 0) {
+            halves.add(new Region(region.x0, region.y0, region.z0, region.x0 + mid, region.y1, region.z1));
+            halves.add(new Region(region.x0 + mid, region.y0, region.z0, region.x1, region.y1, region.z1));
+        } else if (axis == 1) {
+            halves.add(new Region(region.x0, region.y0, region.z0, region.x1, region.y0 + mid, region.z1));
+            halves.add(new Region(region.x0, region.y0 + mid, region.z0, region.x1, region.y1, region.z1));
+        } else {
+            halves.add(new Region(region.x0, region.y0, region.z0, region.x1, region.y1, region.z0 + mid));
+            halves.add(new Region(region.x0, region.y0, region.z0 + mid, region.x1, region.y1, region.z1));
+        }
+        return halves;
+    }
+
+    /** Boxes overlapping {@code region}, clipped to it and made relative to its origin. */
+    private static List<int[]> clipBoxes(ModelFile model, Region region) {
+        int lowX = region.x0 * GRID, lowY = region.y0 * GRID, lowZ = region.z0 * GRID;
+        int highX = region.x1 * GRID, highY = region.y1 * GRID, highZ = region.z1 * GRID;
+
+        List<int[]> out = new ArrayList<int[]>();
+        for (int i = 0; i < model.boxes.length; i += ModelFile.STRIDE) {
+            int minX = Math.max(model.boxes[i], lowX), maxX = Math.min(model.boxes[i + 3], highX);
+            int minY = Math.max(model.boxes[i + 1], lowY), maxY = Math.min(model.boxes[i + 4], highY);
+            int minZ = Math.max(model.boxes[i + 2], lowZ), maxZ = Math.min(model.boxes[i + 5], highZ);
+            if (minX >= maxX || minY >= maxY || minZ >= maxZ) continue;
+
+            out.add(
+                new int[] { minX - lowX, minY - lowY, minZ - lowZ, maxX - lowX, maxY - lowY, maxZ - lowZ,
+                    model.boxes[i + 6] });
         }
         return out;
+    }
+
+    /**
+     * Size of the stack NBT as the network sees it.
+     *
+     * ByteBufUtils.writeItemStack goes through PacketBuffer.writeNBTTagCompoundToBuffer,
+     * which gzips, so measuring compressed is what matches the 32k packet check.
+     */
+    private static int compressedSize(NBTTagCompound tag) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try {
+            CompressedStreamTools.writeCompressed(tag, out);
+        } catch (IOException e) {
+            throw new RuntimeException("could not measure blueprint size", e);
+        }
+        return out.size();
+    }
+
+    private static int ceilDiv(int value, int divisor) {
+        return (value + divisor - 1) / divisor;
     }
 
     /**

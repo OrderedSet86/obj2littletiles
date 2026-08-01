@@ -103,3 +103,35 @@ Sneak-placing also avoids the bug: `PlacementHelper.getPreviewTiles` skips the o
 entirely when `canPlaceNormal` is true, which is why `/ltimport give` tells you to sneak.
 
 This limit does not apply to `/ltimport place`, which bypasses the item path completely.
+
+### The 32k packet budget
+
+Placing a blueprint sends the **entire stack NBT from client to server**:
+
+```java
+// LittlePlacePacket.writeBytes
+ByteBufUtils.writeItemStack(buf, stack);
+```
+
+That rides a `C17PacketCustomPayload`, whose constructor throws outright:
+
+```
+java.lang.IllegalArgumentException: Payload may not be larger than 32k
+	at net.minecraft.network.play.client.C17PacketCustomPayload.<init>(C17PacketCustomPayload.java:39)
+	at cpw.mods.fml.common.network.internal.FMLProxyPacket.toC17Packet(FMLProxyPacket.java:129)
+```
+
+**This is not a dev-environment artifact.** GTNH's Hodgepodge does lift the equivalent
+limit, but only on `S3F` — server to client — via
+`MixinS3FPacketCustomPayload_LengthLimit`. There is no `C17` counterpart anywhere in the
+pack, so a large blueprint crashes on real GTNH exactly the same way.
+
+`ByteBufUtils.writeItemStack` routes through `PacketBuffer.writeNBTTagCompoundToBuffer`,
+which gzips, so the budget applies to the **compressed** size. Tile NBT compresses roughly
+tenfold.
+
+`TileBuilder.MAX_PIECE_BYTES` is therefore the real constraint on piece size, not the
+block extent. `blueprintPieces` seeds a regular grid at the requested piece size, measures
+each piece's compressed NBT, and recursively halves any piece over budget along its
+longest axis — always on block boundaries, so every piece still lands on a whole-block
+offset. A single block cell that cannot fit is a hard error pointing at `/ltimport place`.
