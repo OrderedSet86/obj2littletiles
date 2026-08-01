@@ -146,16 +146,25 @@ public class CommandLTImport extends CommandBase {
                 origin[0],
                 origin[1],
                 origin[2]));
-        if (result[2] > 0) {
-            warn(sender, result[2] + " block(s) skipped (outside the world or not replaceable).");
+        if (result[2] > 0) warn(sender, result[2] + " block(s) skipped: outside the world height.");
+        if (result[3] > 0) {
+            warn(sender, result[3] + " block(s) skipped: setBlock did not create a tile entity there.");
         }
     }
 
-    /** Writes one model into the world. Returns {tiles, blocks written, blocks skipped}. */
+    /**
+     * Writes one model into the world.
+     *
+     * Returns {tiles, blocks written, out of range, no tile entity}. The two skip reasons
+     * are counted separately because they mean completely different things: out of range
+     * is the model overflowing the world height, while a missing tile entity means
+     * setBlock itself did not take, which is a real fault worth naming.
+     */
     private int[] placeModel(World world, ModelFile model, Block block, int ox, int oy, int oz) {
         int tiles = 0;
         int written = 0;
-        int skipped = 0;
+        int outOfRange = 0;
+        int noTileEntity = 0;
 
         for (TileBuilder.BlockCell cell : TileBuilder.splitByBlock(model)) {
             int x = ox + cell.x;
@@ -163,14 +172,20 @@ public class CommandLTImport extends CommandBase {
             int z = oz + cell.z;
 
             if (y < 0 || y >= world.getHeight()) {
-                skipped++;
+                outOfRange++;
                 continue;
             }
 
-            world.setBlock(x, y, z, LittleTiles.blockTile, 0, 2);
+            boolean set = world.setBlock(x, y, z, LittleTiles.blockTile, 0, 2);
             TileEntity tileEntity = world.getTileEntity(x, y, z);
             if (!(tileEntity instanceof TileEntityLittleTiles)) {
-                skipped++;
+                if (noTileEntity == 0) {
+                    System.out.println(
+                        "[obj2lt] first failure at " + x + "," + y + "," + z + " setBlock=" + set + " block="
+                            + Block.blockRegistry.getNameForObject(world.getBlock(x, y, z)) + " te=" + tileEntity
+                            + " loaded=" + world.blockExists(x, y, z));
+                }
+                noTileEntity++;
                 continue;
             }
 
@@ -186,7 +201,7 @@ public class CommandLTImport extends CommandBase {
             tiles += placed.size();
             written++;
         }
-        return new int[] { tiles, written, skipped };
+        return new int[] { tiles, written, outOfRange, noTileEntity };
     }
 
     /**
@@ -256,7 +271,7 @@ public class CommandLTImport extends CommandBase {
                     entry.y,
                     entry.z);
                 placedTiles += result[0];
-                skippedBlocks += result[2];
+                skippedBlocks += result[2] + result[3];
                 placedModels++;
             }
         }

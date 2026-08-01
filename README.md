@@ -95,6 +95,34 @@ voxelizing and so handles arbitrary angles cleanly.
 `verify` accepts the same `rx=`/`ry=`/`rz=` tokens, but never applies the automatic
 facing — it has no way to know which way the placer was looking.
 
+## The chunk save limit
+
+Vanilla `RegionFile.write` stores a chunk's sector count in a **single byte**:
+
+```java
+int k1 = (p_76706_4_ + 5) / 4096 + 1;
+if (k1 >= 256) { return; }          // silently discards the chunk
+```
+
+A chunk whose compressed NBT exceeds 255 × 4096 ≈ 1020 KiB is dropped on save with no
+exception and no log line. The offset table keeps pointing at the previous version, so the
+model looks correct until you reload and then comes back truncated along chunk boundaries.
+
+Tall models are the dangerous shape, because **height concentrates into one chunk column**.
+The 70-block dragon puts 79639 of its 135822 tiles — 87% — into a single 16×16 column,
+roughly 1.8 MiB compressed. Measured cost is about **15.2 compressed bytes per tile**, so
+the vanilla ceiling lands near 68000 tiles in one chunk.
+
+**GTNH is unaffected**: Hodgepodge's `SPIGOT_EXTENDED_CHUNKS` mixin
+(`remove2MBChunkLimit`, default on) writes 255 as an overflow sentinel and stores the real
+length in the sector header. Hodgepodge is therefore a **required** dependency for
+tile-heavy models, not an optional one, and it is in the dev runtime so `runClient`
+matches. Confirmed working: the dragon's hot chunk saves with `sector count = 255,
+real payload 1821 KiB` and verifies 135822/135822 after a reload.
+
+On a stock 1.7.10 pack without Hodgepodge, keep the worst chunk under ~48000 tiles. The
+converter reports the figure and warns when it is over.
+
 ## Whole scenes
 
 For a scene exported as many pieces plus a placement table, convert everything at one

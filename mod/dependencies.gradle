@@ -44,4 +44,11 @@ dependencies {
     // LittleTiles' Angelica path rather than vanilla's, which is where tile-heavy models
     // will succeed or fail in practice.
     devOnlyNonPublishable("com.github.GTNewHorizons:Angelica:2.1.49:dev")
+
+    // Required, not optional, for tile-heavy models. Vanilla RegionFile.write stores a
+    // chunk's sector count in one byte and silently returns without writing when it would
+    // exceed 255, so any chunk over ~1 MiB compressed is dropped on save and comes back
+    // truncated. Hodgepodge's SPIGOT_EXTENDED_CHUNKS mixin lifts that; it is on by default
+    // in GTNH, and this makes the dev environment match.
+    devOnlyNonPublishable("com.github.GTNewHorizons:Hodgepodge:2.7.175:dev")
 }

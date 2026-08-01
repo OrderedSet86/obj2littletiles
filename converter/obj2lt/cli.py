@@ -11,12 +11,23 @@ import numpy as np
 from . import GRID
 from .colorize import fill_interior, reduce_colors, sample_colors, segment_colors
 from .ltmodel import DEFAULT_BLOCK, DEFAULT_META, LtModel
-from .merge import minimize_tiles, tiles_per_block
+from .merge import minimize_tiles, tiles_per_block, tiles_per_chunk
 from .preview import render
 from .voxelize import load_mesh, voxelize
 
 WARN_TILES_PER_BLOCK = 400
 """Above this many tiles in a single block, framerate starts to suffer noticeably."""
+
+BYTES_PER_TILE = 15.2
+"""Measured compressed cost of one tile in saved chunk NBT (14089 tiles -> 209 KiB)."""
+
+VANILLA_CHUNK_LIMIT = 255 * 4096
+"""RegionFile stores a chunk's sector count in one byte, so a chunk over this many
+compressed bytes is silently dropped on save. GTNH lifts this via Hodgepodge's
+SPIGOT_EXTENDED_CHUNKS mixin, on by default; stock 1.7.10 does not."""
+
+WARN_TILES_PER_CHUNK = int(VANILLA_CHUNK_LIMIT / BYTES_PER_TILE * 0.7)
+"""Leave headroom for terrain data and for compression varying by model."""
 
 
 def parse_color(value: str) -> tuple[int, int, int]:
@@ -171,6 +182,21 @@ def cmd_convert(args: argparse.Namespace) -> int:
             f"  scale {args.scale:g} blocks/unit; source min corner "
             f"({source_min[0]:.3f}, {source_min[1]:.3f}, {source_min[2]:.3f}) "
             f"-> block ({corner[0]:.2f}, {corner[1]:.2f}, {corner[2]:.2f})"
+        )
+
+    per_chunk = tiles_per_chunk(boxes)
+    worst_bytes = per_chunk[0] * BYTES_PER_TILE
+    print(
+        f"  chunks touched: {len(per_chunk)}, worst chunk holds {per_chunk[0]} tiles "
+        f"(~{worst_bytes / 1024:.0f} KiB of the {VANILLA_CHUNK_LIMIT / 1024:.0f} KiB vanilla chunk limit)"
+    )
+    if per_chunk[0] > WARN_TILES_PER_CHUNK:
+        print(
+            f"  WARNING: ~{worst_bytes / 1024:.0f} KiB in one chunk. Vanilla 1.7.10 silently"
+            f" drops chunks over {VANILLA_CHUNK_LIMIT / 1024:.0f} KiB on save, so the model comes"
+            f" back truncated after a reload. GTNH is fine (Hodgepodge lifts the limit); on a"
+            f" stock pack, reduce --height or raise --merge-tolerance.",
+            file=sys.stderr,
         )
 
     per_block = tiles_per_block(boxes)

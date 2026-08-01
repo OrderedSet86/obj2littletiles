@@ -146,6 +146,24 @@ def expand_boxes(boxes: np.ndarray, pitch: int = 1) -> dict[tuple[int, int, int]
     return voxels
 
 
+def tiles_per_chunk(boxes: np.ndarray, grid: int = 16, chunk: int = 16) -> np.ndarray:
+    """Count tiles per 16x16 chunk column, descending.
+
+    This is the number that decides whether a model survives a save. Vanilla
+    RegionFile.write stores a chunk's sector count in a single byte and silently returns
+    without writing when it would exceed 255, so a chunk over ~1 MiB compressed is dropped
+    and the model comes back truncated after a reload. A tall model is the dangerous
+    shape: 70 blocks of height all stack into the same 16x16 column.
+    """
+    span = grid * chunk
+    counts: dict[tuple[int, int], int] = {}
+    for min_x, min_y, min_z, max_x, max_y, max_z, _color in boxes.tolist():
+        for cx in range(min_x // span, (max_x - 1) // span + 1):
+            for cz in range(min_z // span, (max_z - 1) // span + 1):
+                counts[(cx, cz)] = counts.get((cx, cz), 0) + 1
+    return np.array(sorted(counts.values(), reverse=True), dtype=np.int64)
+
+
 def tiles_per_block(boxes: np.ndarray, grid: int = 16) -> np.ndarray:
     """Count how many tiles each 1x1x1 block would end up holding after placement.
 
