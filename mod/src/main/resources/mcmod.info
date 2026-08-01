@@ -1,0 +1,21 @@
+{
+	"modListVersion": 2,
+	"modList": [{
+		"modid": "${modId}",
+		"name": "${modName}",
+		"description": "Imports .obj 3D models into the world as LittleTiles, via /ltimport. Model files are produced by the obj2lt Python converter.",
+		"version": "${modVersion}",
+		"mcversion": "${minecraftVersion}",
+		"url": "https://github.com/OrderedSet86/obj2littletiles",
+		"updateUrl": "",
+		"authorList": ["OrderedSet86"],
+		"credits": "",
+		"logoFile": "",
+		"screenshots": [],
+		"parent": "",
+		"requiredMods": ["littletiles"],
+		"dependencies": ["littletiles"],
+		"dependants": [],
+		"useDependencyInformation": true
+	}]
+}

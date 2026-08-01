@@ -1,0 +1,13 @@
+# Python
+__pycache__/
+*.egg-info/
+.venv/
+.pytest_cache/
+
+# Gradle / Forge dev environment
+mod/build/
+mod/.gradle/
+mod/run/
+
+# Generated artifacts
+*.ltmodel

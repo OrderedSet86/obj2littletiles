@@ -1,0 +1,84 @@
+# obj2littletiles
+
+Import `.obj` 3D models into Minecraft 1.7.10 (GTNH) as [LittleTiles](https://github.com/GTNewHorizons/LittleTiles)
+structures, scaled to a given height in blocks.
+
+Two halves:
+
+- **`converter/`** — a Python CLI that voxelizes an `.obj`, samples colour off its texture
+  or vertex colours, greedy-merges the voxels into as few boxes as possible, and writes a
+  `.ltmodel` file.
+- **`mod/`** — a small 1.7.10 Forge mod that reads `.ltmodel` files and adds `/ltimport`
+  to place them in the world or hand you blueprint items.
+
+## Why this exists
+
+The only other OBJ importer for LittleTiles is
+[LT-3D-Importer-Exporter](https://github.com/Timardo/LT-3D-Importer-Exporter), which is
+**Minecraft 1.12.2 only** and targets the modern LittleTiles line. GTNH runs 1.7.10 with a
+fork of the *old*, pre-1.10 LittleTiles — different classes, different NBT, no shared code.
+[Minecraft-Littletiles-Reader](https://github.com/Gaksy/Minecraft-Littletiles-Reader) goes
+the other direction (LittleTiles → OBJ).
+
+## Usage
+
+### 1. Convert
+
+```sh
+cd converter
+uv venv && uv pip install -e ".[dev]"
+.venv/bin/obj2lt convert bunny.obj --height 8 --preview bunny.png
+```
+
+Useful flags:
+
+| Flag | Effect |
+| --- | --- |
+| `--height N` | Target height in blocks (required). |
+| `--up z` | Source model is Z-up, as Blender exports by default. |
+| `--solid` | Fill the interior. Default is a hollow shell. |
+| `--pitch N` | Coarsen resolution: 1 = 1/16 block, 2 = 1/8, ... The main tile-count lever. |
+| `--quantize N` | Colour levels per channel (default 32). Lower merges more aggressively. |
+| `--max-tiles N` | Fail rather than emit more than N tiles. |
+| `--preview out.png` | Orthographic front/side/top render, so you can check before going in-game. |
+
+`obj2lt inspect model.ltmodel` re-reads a finished file and reports its size, tile count
+and colour count.
+
+### 2. Place
+
+Drop the `.ltmodel` into `<instance>/config/obj2littletiles/`, then in game:
+
+```
+/ltimport list                      list available models
+/ltimport place <name>              place at the block you're looking at
+/ltimport place <name> <x> <y> <z>  place at explicit coordinates
+/ltimport give <name> [pieceBlocks] blueprint items into your inventory
+/ltimport chest <name> [pieceBlocks] blueprint items into the container you're looking at
+```
+
+The model's **minimum corner** lands on the origin block, extending +X/+Y/+Z from there.
+
+**`place` is the path to prefer.** It writes tiles directly server-side, so it works at
+any model size. `give`/`chest` produce a portable, tradeable artifact you can position by
+hand, but each piece is capped at 7 blocks per axis — see
+[docs/FORMAT.md](docs/FORMAT.md#the-7-block-piece-limit) for why — and you must **sneak**
+while placing them.
+
+## Tile count
+
+Tile count, not file size, is the real constraint: every tile becomes six quads in the
+chunk mesh. The converter reports the worst-loaded block and warns past 400 tiles in one.
+
+Counter-intuitive but worth knowing: **a solid single-colour model is cheaper than a
+textured shell.** Greedy meshing collapses uniform interiors into a handful of huge slabs,
+while colour boundaries fragment every run on a shell. If a conversion is too heavy, lower
+`--quantize` before reaching for `--pitch`.
+
+## Building the mod
+
+```sh
+cd mod
+./gradlew build            # jar lands in build/libs/
+./gradlew runClient        # dev client with LittleTiles on the classpath
+```
