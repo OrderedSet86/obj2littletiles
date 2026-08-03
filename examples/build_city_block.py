@@ -79,7 +79,10 @@ def pick_clusters(obj_dir: Path, x_range: range, y_range: range) -> dict[tuple[i
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--obj-dir", type=Path, default=Path.home() / "Games/_endfield_work/obj-hlod0")
+    # No default: this used to point at one machine's extraction directory, which is useless
+    # to anyone else and looks like a supported path rather than a local accident.
+    parser.add_argument("--obj-dir", type=Path, required=True,
+                        help="directory of S_HLOD0_<gx>_<gy>_Cluster_<hash>.obj exports")
     parser.add_argument("--cells", nargs=2, metavar=("MINX,MINY", "MAXX,MAXY"), default=["22,28", "24,30"])
     parser.add_argument("-o", "--output", type=Path, required=True, help="directory for .ltmodel + manifest.csv")
     parser.add_argument("--scale", type=float, default=1.0, help="blocks per metre (default: 1)")

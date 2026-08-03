@@ -11,7 +11,13 @@ mod/run/
 
 # Generated artifacts
 *.ltmodel
+# ...except the worked example, so the mod half can be tried without running the converter:
+# drop it in config/obj2littletiles/ and `/ltimport place tree`.
+!examples/tree.ltmodel
 
 # Third-party model assets. Kept locally for testing but not committed — these are
 # extracted game assets and are not ours to redistribute.
 examples/wuling_dragon_statue_combined.obj
+
+# Release bundles
+dist/

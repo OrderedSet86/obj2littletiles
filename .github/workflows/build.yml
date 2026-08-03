@@ -1,0 +1,71 @@
+# Build and test both halves, and attach the mod jar to a release when a version tag is pushed.
+#
+# `fetch-depth: 0` is load-bearing, not caution: the GTNH buildscript takes the mod version from
+# `git describe`, so a shallow clone produces a jar named after a commit hash instead of the tag.
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['[0-9]+.[0-9]+.[0-9]+', 'v[0-9]+.[0-9]+.[0-9]+']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write        # needed only by the release job, to upload the jar
+
+jobs:
+  converter:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install
+        working-directory: converter
+        run: pip install -e ".[dev]"
+      - name: Test
+        working-directory: converter
+        run: python -m pytest -q
+      - name: Convert the example, so the golden path is covered end to end
+        run: |
+          python -m obj2lt.cli convert ../examples/tree.obj --height 5 --name tree -o /tmp/tree.ltmodel
+          python -m obj2lt.cli inspect /tmp/tree.ltmodel
+        working-directory: converter
+
+  mod:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build
+        working-directory: mod
+        run: ./gradlew build --no-daemon --stacktrace
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mod-jar
+          path: mod/build/libs/*.jar
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [converter, mod]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: mod-jar
+          path: dist
+      - name: Drop the dev jar, which is for compiling against rather than playing with
+        run: rm -f dist/*-dev.jar dist/*-sources.jar && ls -la dist
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.jar
+          generate_release_notes: true
