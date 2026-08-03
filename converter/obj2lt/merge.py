@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from itertools import permutations
 
 import numpy as np
 
@@ -89,14 +88,29 @@ def _boxes_in_order(indices: np.ndarray, colors: np.ndarray, order: tuple[int, i
     return out
 
 
-def best_boxes(indices: np.ndarray, colors: np.ndarray) -> np.ndarray:
-    """Mesh with all six axis orders and keep whichever produced fewest boxes.
+AXIS_ORDERS = ((2, 1, 0),)
+"""Axis orders to mesh with, keeping whichever gives the fewest boxes.
 
-    Which order wins depends on whether a region is dominated by horizontal or vertical
-    structure, so there is no good fixed choice. The regions are small enough that trying
-    all six costs little.
-    """
-    return min((_boxes_in_order(indices, colors, order) for order in permutations(range(3))), key=len)
+This was all six permutations, on the reasoning that the best order depends on whether a region
+is horizontal or vertical and that the regions are small enough for six to be cheap. The second
+half of that is wrong. `minimize_tiles` meshes each block cell separately, so six orders means
+six numpy calls on a cell holding 64 voxels at --pitch 4, and the per-call overhead swamps the
+work: **162,594 calls, 38% of the converter's whole runtime**.
+
+Measured over the Wuling roof crop at --pitch 4, 29,353 block cells:
+
+    best of all six    147,406 boxes    40.4 s
+    order (2, 1, 0)    149,416 boxes     6.7 s    +1.36%
+
+1.4% more boxes for a sixth of the cost. The six also land within 0.2% of each other, so no
+order is badly wrong to pick -- the gain came from per-cell variation, not from any one order
+being better. Widen this tuple if a model ever turns out to care.
+"""
+
+
+def best_boxes(indices: np.ndarray, colors: np.ndarray) -> np.ndarray:
+    """Mesh with each order in `AXIS_ORDERS` and keep whichever produced fewest boxes."""
+    return min((_boxes_in_order(indices, colors, order) for order in AXIS_ORDERS), key=len)
 
 
 def minimize_tiles(indices: np.ndarray, colors: np.ndarray, pitch: int = 1) -> np.ndarray:
@@ -114,9 +128,18 @@ def minimize_tiles(indices: np.ndarray, colors: np.ndarray, pitch: int = 1) -> n
     block_of = indices // cells_per_block
     keys = (block_of[:, 0].astype(np.int64) << 42) | (block_of[:, 1].astype(np.int64) << 21) | block_of[:, 2]
 
+    # Sort once and walk contiguous runs. The obvious `for key in np.unique(keys): keys == key`
+    # is quadratic in disguise -- a full scan of every voxel for every block cell, which on an
+    # 80 m crop at --pitch 2 is 29,574 cells times 2.64 M voxels, 78 billion comparisons and
+    # **46% of the converter's entire runtime**. Grouping is what a sort is for.
+    order = np.argsort(keys, kind="stable")
+    ordered = keys[order]
+    starts = np.flatnonzero(np.concatenate(([True], ordered[1:] != ordered[:-1])))
+    stops = np.concatenate((starts[1:], [len(ordered)]))
+
     pieces = []
-    for key in np.unique(keys):
-        member = keys == key
+    for start, stop in zip(starts, stops):
+        member = order[start:stop]
         local = indices[member]
         origin = local.min(axis=0)
 

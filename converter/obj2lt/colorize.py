@@ -20,6 +20,19 @@ LUT_BITS = 6
 """Resolution of the RGB->palette lookup table, per channel. 6 bits caps the lookup's
 own error at 2/255, far below what dithering introduces."""
 
+COLOR_BATCH = 250_000
+"""Surface voxels per nearest-surface query.
+
+The query is what sets this pipeline's peak memory, and peak memory is what decides how small
+a district has to be cut before it will convert at all. trimesh keeps roughly two dozen
+candidate triangles per query point, so asking for every voxel at once means a single float64
+array of 24x the voxel count: an ordinary 80 m crop at --pitch 2 is 2.6 M voxels, one 1.38 GiB
+allocation, and 23 GB resident for the run.
+
+Nothing about the answer is global -- each voxel's nearest point on the mesh is independent of
+every other -- so batching is byte-identical and turns the peak into a constant. 250k points
+is about 130 MB of candidates, small enough to disappear next to the voxel grid itself."""
+
 
 def pack_rgb(rgb: np.ndarray) -> np.ndarray:
     """Pack (N, 3) uint8 into the 0xRRGGBB ints LittleTiles' ColorUtils expects."""
@@ -99,26 +112,32 @@ def sample_colors(model: VoxelModel, default: tuple[int, int, int] | None = None
         return np.tile(np.array(default, dtype=np.uint8), (n, 1))
 
     query = trimesh.proximity.ProximityQuery(model.mesh)
-    closest, _distance, triangle_id = query.on_surface(model.centers[model.surface])
+    centers = model.centers[model.surface]
 
-    triangles = model.mesh.triangles[triangle_id]
-    bary = trimesh.triangles.points_to_barycentric(triangles, closest)
-    # Degenerate triangles yield NaN barycentrics; fall back to the first vertex.
-    bad = ~np.isfinite(bary).all(axis=1)
-    if bad.any():
-        bary[bad] = (1.0, 0.0, 0.0)
+    out = np.empty((len(centers), 3), dtype=np.uint8)
+    for start in range(0, len(centers), COLOR_BATCH):     # see COLOR_BATCH
+        stop = min(start + COLOR_BATCH, len(centers))
+        closest, _distance, triangle_id = query.on_surface(centers[start:stop])
 
-    corners = model.mesh.faces[triangle_id]  # (N, 3 corners)
+        triangles = model.mesh.triangles[triangle_id]
+        bary = trimesh.triangles.points_to_barycentric(triangles, closest)
+        # Degenerate triangles yield NaN barycentrics; fall back to the first vertex.
+        bad = ~np.isfinite(bary).all(axis=1)
+        if bad.any():
+            bary[bad] = (1.0, 0.0, 0.0)
 
-    if texture is not None:
-        # Interpolate the UV, then read the texture there. Interpolating *colours* instead
-        # would only ever resolve detail as fine as the mesh is dense.
-        image, uv = texture
-        hit_uv = np.einsum("nc,nck->nk", bary, uv[corners])
-        return _sample_texture(image, hit_uv)
+        corners = model.mesh.faces[triangle_id]  # (batch, 3 corners)
 
-    rgb = np.einsum("nc,nck->nk", bary, vcolors[corners])
-    return np.clip(rgb, 0, 255).astype(np.uint8)
+        if texture is not None:
+            # Interpolate the UV, then read the texture there. Interpolating *colours* instead
+            # would only ever resolve detail as fine as the mesh is dense.
+            image, uv = texture
+            hit_uv = np.einsum("nc,nck->nk", bary, uv[corners])
+            out[start:stop] = _sample_texture(image, hit_uv)
+        else:
+            rgb = np.einsum("nc,nck->nk", bary, vcolors[corners])
+            out[start:stop] = np.clip(rgb, 0, 255).astype(np.uint8)
+    return out
 
 
 # ================ Palette reduction ================
