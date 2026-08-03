@@ -3,6 +3,23 @@
 Import `.obj` 3D models into Minecraft 1.7.10 (GTNH) as [LittleTiles](https://github.com/GTNewHorizons/LittleTiles)
 structures, scaled to a given height in blocks.
 
+![A 90-block jade dragon statue, imported and placed in a plaza](docs/img/dragon-90.png)
+
+90 blocks tall, 284,668 tiles, 23 colours, from one command:
+
+```sh
+obj2lt convert wuling_dragon_statue_baked.obj --height 90 --colors 24 \
+    --name dragonbaked90 -o dragonbaked90.ltmodel --preview db90.png
+```
+
+The source carries **baked lighting rather than texture colour**, which is not just a look: the
+same statue at 70 blocks is 193,798 tiles baked against 319,025 textured — **39% cheaper at
+identical size**. Shading varies smoothly, so neighbouring voxels agree far more often and the
+greedy mesher merges them into fewer boxes. Texture detail fights the merge; light helps it.
+
+*(The statue is an extracted game asset, so it is not in this repo — the command is here to show
+the shape of the work, not to be run as-is. `examples/tree.obj` is the runnable one.)*
+
 Two halves:
 
 - **`converter/`** — a Python CLI that voxelizes an `.obj`, samples colour off its texture
