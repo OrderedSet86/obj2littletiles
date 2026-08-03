@@ -125,6 +125,118 @@ public class Rotation {
         return out;
     }
 
+    /**
+     * Rotate a flat block array, returning a new one.
+     *
+     * The same relabelling as {@link #apply}, but coordinates are whole blocks rather than
+     * 1/16 units, so the extent passed in must be in blocks too. A cell is rotated as the
+     * corner pair (x, x+1) and the minimum kept, which is what puts the mirrored result on
+     * the cell instead of one past it.
+     */
+    public int[] applyToBlocks(int[] blocks, int sizeX, int sizeY, int sizeZ) {
+        if (isIdentity() || blocks.length == 0) return blocks;
+
+        int[] out = new int[blocks.length];
+        int[] extent = new int[] { sizeX, sizeY, sizeZ };
+
+        for (int i = 0; i < blocks.length; i += ModelFile.BLOCK_STRIDE) {
+            int[] low = new int[] { blocks[i], blocks[i + 1], blocks[i + 2] };
+            int[] high = new int[] { low[0] + 1, low[1] + 1, low[2] + 1 };
+            int[] size = extent.clone();
+
+            for (int turn = 0; turn < turnsX; turn++) {
+                low = rotateX(low, size);
+                high = rotateX(high, size);
+                size = new int[] { size[0], size[2], size[1] };
+            }
+            for (int turn = 0; turn < turnsY; turn++) {
+                low = rotateY(low, size);
+                high = rotateY(high, size);
+                size = new int[] { size[2], size[1], size[0] };
+            }
+            for (int turn = 0; turn < turnsZ; turn++) {
+                low = rotateZ(low, size);
+                high = rotateZ(high, size);
+                size = new int[] { size[1], size[0], size[2] };
+            }
+
+            for (int axis = 0; axis < 3; axis++) {
+                out[i + axis] = Math.min(low[axis], high[axis]);
+            }
+            out[i + 3] = blocks[i + 3];
+        }
+        return out;
+    }
+
+    /**
+     * Rotate a flat shape array, returning a new one.
+     *
+     * Two halves, and both are load-bearing. The shape's extent is a corner pair in the same
+     * absolute units as the boxes, so it relabels exactly like {@link #apply} does. The 3x3
+     * rotation must be turned as well: a sloped tile whose box moves but whose cutout does not
+     * renders a wedge facing the wrong way, which is geometry that looks plausible from most
+     * angles and is easy to ship.
+     *
+     * The matrix maps base coordinates to world, so the model's own turn composes on the left,
+     * in the order {@link #apply} applies it -- X first, then Y, then Z, meaning Z ends up
+     * outermost.
+     */
+    public int[] applyToShapes(int[] shapes, int sizeX, int sizeY, int sizeZ) {
+        if (isIdentity() || shapes.length == 0) return shapes;
+
+        int[] out = shapes.clone();
+        int[] extent = new int[] { sizeX, sizeY, sizeZ };
+        int[] turn = turnMatrix();
+
+        for (int i = 0; i < shapes.length; i += ModelFile.SHAPE_STRIDE) {
+            int[] low = new int[] { shapes[i + 2], shapes[i + 3], shapes[i + 4] };
+            int[] high = new int[] { low[0] + shapes[i + 5], low[1] + shapes[i + 6], low[2] + shapes[i + 7] };
+            int[] size = extent.clone();
+
+            for (int t = 0; t < turnsX; t++) {
+                low = rotateX(low, size);
+                high = rotateX(high, size);
+                size = new int[] { size[0], size[2], size[1] };
+            }
+            for (int t = 0; t < turnsY; t++) {
+                low = rotateY(low, size);
+                high = rotateY(high, size);
+                size = new int[] { size[2], size[1], size[0] };
+            }
+            for (int t = 0; t < turnsZ; t++) {
+                low = rotateZ(low, size);
+                high = rotateZ(high, size);
+                size = new int[] { size[1], size[0], size[2] };
+            }
+
+            for (int axis = 0; axis < 3; axis++) {
+                int min = Math.min(low[axis], high[axis]);
+                out[i + 2 + axis] = min;
+                out[i + 5 + axis] = Math.max(low[axis], high[axis]) - min;
+            }
+
+            int[] rotation = new int[9];
+            System.arraycopy(shapes, i + 8, rotation, 0, 9);
+            System.arraycopy(Orientation.multiply(turn, rotation), 0, out, i + 8, 9);
+        }
+        return out;
+    }
+
+    /** The whole rotation as one row-major matrix, X applied first and Z last. */
+    private int[] turnMatrix() {
+        int[] out = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+        for (int t = 0; t < turnsX; t++) out = Orientation.multiply(QUARTER_X, out);
+        for (int t = 0; t < turnsY; t++) out = Orientation.multiply(QUARTER_Y, out);
+        for (int t = 0; t < turnsZ; t++) out = Orientation.multiply(QUARTER_Z, out);
+        return out;
+    }
+
+    // The linear parts of rotateX/rotateY/rotateZ below, with the extent mirror dropped --
+    // that term is a translation and does not belong in the cutout's rotation.
+    private static final int[] QUARTER_X = { 1, 0, 0, 0, 0, -1, 0, 1, 0 };
+    private static final int[] QUARTER_Y = { 0, 0, 1, 0, 1, 0, -1, 0, 0 };
+    private static final int[] QUARTER_Z = { 0, -1, 0, 1, 0, 0, 0, 0, 1 };
+
     /** Extent of the model after this rotation, given its original extent. */
     public int[] applyToSize(int sizeX, int sizeY, int sizeZ) {
         int[] size = new int[] { sizeX, sizeY, sizeZ };

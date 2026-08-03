@@ -76,8 +76,8 @@ public class Manifest {
 
                 String[] fields = trimmed.split("\\s*,\\s*");
                 if (fields.length < 4) {
-                    manifest.problems.add("line " + number + ": expected model,x,y,z but got " + fields.length
-                        + " field(s)");
+                    manifest.problems
+                        .add("line " + number + ": expected model,x,y,z but got " + fields.length + " field(s)");
                     continue;
                 }
 

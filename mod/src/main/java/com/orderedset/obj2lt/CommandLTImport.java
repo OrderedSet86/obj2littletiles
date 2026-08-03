@@ -1,6 +1,8 @@
 package com.orderedset.obj2lt;
 
+import java.io.File;
 import java.io.IOException;
+import java.io.PrintWriter;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
@@ -22,11 +24,15 @@ import net.minecraft.util.Vec3;
 import net.minecraft.world.World;
 import net.minecraft.world.gen.ChunkProviderServer;
 
+import com.creativemd.creativecore.lib.Vector3d;
 import com.creativemd.littletiles.LittleTiles;
-import com.creativemd.littletiles.common.tileentity.TileEntityLittleTiles;
+import com.creativemd.littletiles.client.util3d.Mesh3dUtil;
+import com.creativemd.littletiles.client.util3d.Triangle3d;
 import com.creativemd.littletiles.common.items.ItemRecipe;
+import com.creativemd.littletiles.common.tileentity.TileEntityLittleTiles;
 import com.creativemd.littletiles.common.utils.LittleTile;
 import com.creativemd.littletiles.common.utils.LittleTileBlockColored;
+import com.creativemd.littletiles.common.utils.LittleTileCutoutInfo;
 import com.creativemd.littletiles.common.utils.LittleTilePreview;
 import com.creativemd.littletiles.common.utils.small.LittleTileBox;
 import com.creativemd.littletiles.common.utils.small.LittleTileSize;
@@ -43,7 +49,7 @@ public class CommandLTImport extends CommandBase {
 
     @Override
     public String getCommandUsage(ICommandSender sender) {
-        return "/ltimport <list|place|batch|give|chest|verify|verifyblueprint> [name] [args]";
+        return "/ltimport <list|place|batch|give|chest|shapes|dumpmesh|verify|verifyblueprint> [name] [args]";
     }
 
     @Override
@@ -54,7 +60,17 @@ public class CommandLTImport extends CommandBase {
     @Override
     public List<String> addTabCompletionOptions(ICommandSender sender, String[] args) {
         if (args.length == 1) {
-            return getListOfStringsMatchingLastWord(args, "list", "place", "batch", "give", "chest", "verify", "verifyblueprint");
+            return getListOfStringsMatchingLastWord(
+                args,
+                "list",
+                "place",
+                "batch",
+                "give",
+                "chest",
+                "shapes",
+                "dumpmesh",
+                "verify",
+                "verifyblueprint");
         }
         if (args.length == 2 && !"list".equals(args[0])) {
             List<String> names = ModelFile.list();
@@ -78,6 +94,10 @@ public class CommandLTImport extends CommandBase {
                 doGive(sender, args, true);
             } else if ("batch".equals(args[0])) {
                 doBatch(sender, args);
+            } else if ("shapes".equals(args[0])) {
+                doShapes(sender, args);
+            } else if ("dumpmesh".equals(args[0])) {
+                doDumpMesh(sender, args);
             } else if ("verify".equals(args[0])) {
                 doVerify(sender, args);
             } else if ("verifyblueprint".equals(args[0])) {
@@ -88,7 +108,11 @@ public class CommandLTImport extends CommandBase {
         } catch (WrongUsageException e) {
             throw e;
         } catch (Exception e) {
-            error(sender, e.getClass().getSimpleName() + ": " + e.getMessage());
+            error(
+                sender,
+                e.getClass()
+                    .getSimpleName() + ": "
+                    + e.getMessage());
         }
     }
 
@@ -112,13 +136,17 @@ public class CommandLTImport extends CommandBase {
         for (int i = 2; i < args.length; i++) {
             int equals = args[i].indexOf('=');
             if (equals > 0) {
-                options.put(args[i].substring(0, equals).toLowerCase(), args[i].substring(equals + 1));
+                options.put(
+                    args[i].substring(0, equals)
+                        .toLowerCase(),
+                    args[i].substring(equals + 1));
             } else {
                 positional.add(args[i]);
             }
         }
 
-        ModelFile model = ModelFile.read(args[1]).rotated(resolveRotation(sender, options));
+        ModelFile model = ModelFile.read(args[1])
+            .rotated(resolveRotation(sender, options));
         Block block = TileBuilder.resolveBlock(model);
         World world = sender.getEntityWorld();
 
@@ -139,11 +167,12 @@ public class CommandLTImport extends CommandBase {
         info(
             sender,
             String.format(
-                "Placed %s: %d boxes -> %d tiles across %d blocks at %d %d %d.",
+                "Placed %s: %d boxes -> %d tiles across %d blocks, plus %d plain block(s), at %d %d %d.",
                 model.name,
                 model.count(),
                 result[0],
                 result[1],
+                result[4],
                 origin[0],
                 origin[1],
                 origin[2]));
@@ -151,21 +180,27 @@ public class CommandLTImport extends CommandBase {
         if (result[3] > 0) {
             warn(sender, result[3] + " block(s) skipped: setBlock did not create a tile entity there.");
         }
+        if (result[5] > 0) {
+            warn(sender, result[5] + " block(s) skipped: palette entry is not registered in this pack.");
+        }
     }
 
     /**
      * Writes one model into the world.
      *
-     * Returns {tiles, blocks written, out of range, no tile entity}. The two skip reasons
-     * are counted separately because they mean completely different things: out of range
-     * is the model overflowing the world height, while a missing tile entity means
-     * setBlock itself did not take, which is a real fault worth naming.
+     * Returns {tiles, tile blocks written, out of range, no tile entity, plain blocks
+     * written, unresolved palette entries}. The skip reasons are counted separately
+     * because they mean completely different things: out of range is the model overflowing
+     * the world height, a missing tile entity means setBlock itself did not take, and an
+     * unresolved palette entry means the file was built for a pack this one is not.
      */
     private int[] placeModel(World world, ModelFile model, Block block, int ox, int oy, int oz) {
         int tiles = 0;
         int written = 0;
         int outOfRange = 0;
         int noTileEntity = 0;
+        int plainBlocks = 0;
+        int unresolved = 0;
 
         // Chunks must be loaded explicitly. ChunkProviderServer.provideChunk hands back
         // defaultEmptyChunk for anything not already loaded once the server has finished
@@ -193,16 +228,26 @@ public class CommandLTImport extends CommandBase {
             if (!(tileEntity instanceof TileEntityLittleTiles)) {
                 if (noTileEntity == 0) {
                     System.out.println(
-                        "[obj2lt] first failure at " + x + "," + y + "," + z + " setBlock=" + set + " block="
-                            + Block.blockRegistry.getNameForObject(world.getBlock(x, y, z)) + " te=" + tileEntity
-                            + " loaded=" + world.blockExists(x, y, z));
+                        "[obj2lt] first failure at " + x
+                            + ","
+                            + y
+                            + ","
+                            + z
+                            + " setBlock="
+                            + set
+                            + " block="
+                            + Block.blockRegistry.getNameForObject(world.getBlock(x, y, z))
+                            + " te="
+                            + tileEntity
+                            + " loaded="
+                            + world.blockExists(x, y, z));
                 }
                 noTileEntity++;
                 continue;
             }
 
             TileEntityLittleTiles te = (TileEntityLittleTiles) tileEntity;
-            ArrayList<LittleTile> placed = TileBuilder.tilesFor(cell, block, model.meta);
+            ArrayList<LittleTile> placed = TileBuilder.tilesFor(cell, block, model.meta, model);
             for (LittleTile tile : placed) {
                 tile.te = te;
             }
@@ -213,7 +258,29 @@ public class CommandLTImport extends CommandBase {
             tiles += placed.size();
             written++;
         }
-        return new int[] { tiles, written, outOfRange, noTileEntity };
+
+        // The whole-block layer. No tile entity, no split by block: a cell is one setBlock.
+        if (model.blockCount() > 0) {
+            TileBuilder.PaletteEntry[] palette = TileBuilder.resolvePalette(model);
+            for (int i = 0; i < model.blocks.length; i += ModelFile.BLOCK_STRIDE) {
+                TileBuilder.PaletteEntry entry = palette[model.blocks[i + 3]];
+                if (entry == null) {
+                    unresolved++;
+                    continue;
+                }
+                int x = ox + model.blocks[i];
+                int y = oy + model.blocks[i + 1];
+                int z = oz + model.blocks[i + 2];
+                if (y < 0 || y >= world.getHeight()) {
+                    outOfRange++;
+                    continue;
+                }
+                if (provider != null) provider.loadChunk(x >> 4, z >> 4);
+                if (world.setBlock(x, y, z, entry.block, entry.meta, 2)) plainBlocks++;
+            }
+        }
+
+        return new int[] { tiles, written, outOfRange, noTileEntity, plainBlocks, unresolved };
     }
 
     /**
@@ -233,7 +300,10 @@ public class CommandLTImport extends CommandBase {
         boolean commit = false;
         for (int i = 2; i < args.length; i++) {
             int equals = args[i].indexOf('=');
-            if (equals > 0) options.put(args[i].substring(0, equals).toLowerCase(), args[i].substring(equals + 1));
+            if (equals > 0) options.put(
+                args[i].substring(0, equals)
+                    .toLowerCase(),
+                args[i].substring(equals + 1));
             else if ("go".equalsIgnoreCase(args[i])) commit = true;
         }
 
@@ -246,7 +316,8 @@ public class CommandLTImport extends CommandBase {
         // the thing in Minecraft, so the whole scene can be shifted as a unit.
         int[] shift = new int[] { 0, 0, 0 };
         if (options.containsKey("at")) {
-            String[] parts = options.get("at").split(",");
+            String[] parts = options.get("at")
+                .split(",");
             if (parts.length != 3) throw new WrongUsageException("at= expects x,y,z");
             for (int i = 0; i < 3; i++) shift[i] = Integer.parseInt(parts[i].trim());
         } else if ("here".equalsIgnoreCase(options.get("origin"))) {
@@ -279,6 +350,7 @@ public class CommandLTImport extends CommandBase {
         int considered = 0;
         int placedModels = 0;
         long placedTiles = 0;
+        long placedPlainBlocks = 0;
         int skippedBlocks = 0;
 
         for (Manifest.Entry entry : manifest.entries) {
@@ -310,7 +382,8 @@ public class CommandLTImport extends CommandBase {
                     entry.y + shift[1],
                     entry.z + shift[2]);
                 placedTiles += result[0];
-                skippedBlocks += result[2] + result[3];
+                placedPlainBlocks += result[4];
+                skippedBlocks += result[2] + result[3] + result[5];
                 placedModels++;
             }
         }
@@ -323,10 +396,11 @@ public class CommandLTImport extends CommandBase {
             info(
                 sender,
                 String.format(
-                    "Batch %s: placed %d model(s), %d tiles, %d distinct model file(s), offset %d %d %d.",
+                    "Batch %s: placed %d model(s), %d tiles, %d plain block(s), %d distinct model file(s), offset %d %d %d.",
                     args[1],
                     placedModels,
                     placedTiles,
+                    placedPlainBlocks,
                     cache.size(),
                     shift[0],
                     shift[1],
@@ -342,8 +416,10 @@ public class CommandLTImport extends CommandBase {
                     cache.size(),
                     missing.size(),
                     totalTiles));
-            info(sender, "Add 'go' to actually place. at=x,y,z or origin=here shifts the whole scene;"
-                + " limit=N and only=prefix narrow it down first.");
+            info(
+                sender,
+                "Add 'go' to actually place. at=x,y,z or origin=here shifts the whole scene;"
+                    + " limit=N and only=prefix narrow it down first.");
         }
     }
 
@@ -364,18 +440,23 @@ public class CommandLTImport extends CommandBase {
         Map<String, String> options = new HashMap<String, String>();
         for (int i = 5; i < args.length; i++) {
             int equals = args[i].indexOf('=');
-            if (equals > 0) options.put(args[i].substring(0, equals).toLowerCase(), args[i].substring(equals + 1));
+            if (equals > 0) options.put(
+                args[i].substring(0, equals)
+                    .toLowerCase(),
+                args[i].substring(equals + 1));
         }
         Rotation rotation = Rotation
             .ofDegrees(optionDegrees(options, "rx"), optionDegrees(options, "ry"), optionDegrees(options, "rz"));
 
-        ModelFile model = ModelFile.read(args[1]).rotated(rotation);
+        ModelFile model = ModelFile.read(args[1])
+            .rotated(rotation);
         World world = sender.getEntityWorld();
         int ox = parseInt(sender, args[2]), oy = parseInt(sender, args[3]), oz = parseInt(sender, args[4]);
 
         int matched = 0;
         int missing = 0;
         int unexpected = 0;
+        int wrongShape = 0;
         int missingBlocks = 0;
         int expectedTotal = 0;
 
@@ -383,7 +464,9 @@ public class CommandLTImport extends CommandBase {
             expectedTotal += cell.boxes.size();
             List<String> expected = new ArrayList<String>(cell.boxes.size());
             for (int[] b : cell.boxes) {
-                expected.add(describe(b[0], b[1], b[2], b[3], b[4], b[5], b[6]));
+                expected.add(
+                    describe(b[0], b[1], b[2], b[3], b[4], b[5], b[6])
+                        + describeCutout(TileBuilder.cutoutFor(model, b[7], cell.x, cell.y, cell.z, b)));
             }
 
             TileEntity tileEntity = world.getTileEntity(ox + cell.x, oy + cell.y, oz + cell.z);
@@ -405,13 +488,37 @@ public class CommandLTImport extends CommandBase {
                         tile.boundingBox.maxX,
                         tile.boundingBox.maxY,
                         tile.boundingBox.maxZ,
-                        rgb));
+                        rgb) + describeCutout(tile.getCutoutInfo()));
             }
 
+            // Match the whole signature first, then fall back to the box-only prefix. A tile
+            // in the right place with the wrong cutout is one defect, and reporting it as a
+            // missing tile plus an unexpected tile buries the cause in the noise.
             List<String> remaining = new ArrayList<String>(actual);
+            List<String> deferred = new ArrayList<String>();
             for (String want : expected) {
                 if (remaining.remove(want)) matched++;
-                else missing++;
+                else deferred.add(want);
+            }
+            for (String want : deferred) {
+                String prefix = boxPrefix(want);
+                int found = -1;
+                for (int i = 0; i < remaining.size(); i++) {
+                    if (boxPrefix(remaining.get(i)).equals(prefix)) {
+                        found = i;
+                        break;
+                    }
+                }
+                if (found < 0) {
+                    missing++;
+                } else {
+                    if (wrongShape == 0) {
+                        error(sender, "  wanted " + want);
+                        error(sender, "  got    " + remaining.get(found));
+                    }
+                    remaining.remove(found);
+                    wrongShape++;
+                }
             }
             unexpected += remaining.size();
         }
@@ -419,15 +526,20 @@ public class CommandLTImport extends CommandBase {
         // Compare against the post-split tile count: one box spanning a block boundary
         // becomes several tiles, so model.count() is not the number to expect in world.
         String summary = String.format(
-            "verify %s: %d/%d tiles matched, %d missing, %d unexpected, %d blocks absent",
+            "verify %s: %d/%d tiles matched, %d missing, %d unexpected, %d wrong shape, %d blocks absent",
             model.name,
             matched,
             expectedTotal,
             missing,
             unexpected,
+            wrongShape,
             missingBlocks);
 
-        if (missing == 0 && unexpected == 0 && missingBlocks == 0) {
+        boolean strict = false;
+        for (int i = 5; i < args.length; i++) if ("strict".equals(args[i])) strict = true;
+        if (strict) reportMeshes(sender, world, model, ox, oy, oz);
+
+        if (missing == 0 && unexpected == 0 && wrongShape == 0 && missingBlocks == 0) {
             info(sender, "OK " + summary);
         } else {
             error(sender, "FAIL " + summary);
@@ -477,6 +589,7 @@ public class CommandLTImport extends CommandBase {
         }
 
         List<TileBuilder.Piece> pieces = TileBuilder.blueprintPieces(model, pieceBlocks);
+        warnIfBlocksDropped(sender, model);
         Map<Long, Integer> actual = new HashMap<Long, Integer>();
         int overflowing = 0;
         int overlaps = 0;
@@ -582,6 +695,280 @@ public class CommandLTImport extends CommandBase {
         return minX + "," + minY + "," + minZ + "," + maxX + "," + maxY + "," + maxZ + ",#" + Integer.toHexString(rgb);
     }
 
+    /**
+     * Measure what LittleTiles actually builds for each placed sloped tile.
+     *
+     * {@code verify} on its own cannot settle whether the cutout means what we think it does:
+     * it compares our expectation against a tile built from that same expectation, so a
+     * misunderstanding of {@code pos} or of a multi-block {@code size} passes cleanly. This
+     * runs the mod's own CSG instead and reports each tile's real bounds and volume, which is
+     * the only thing that distinguishes "a ramp across three blocks" from "the same half-block
+     * wedge three times".
+     *
+     * {@code Mesh3dUtil} lives in a {@code client.} package but is safe here:
+     * {@code initializeMeshes} is called unconditionally from {@code LittleTiles.Init}, and
+     * {@code meshFromTile} passes a null block, which {@code createMesh} checks before doing
+     * anything with textures. A LinkageError is still caught, because "this only works on a
+     * client" is a useful thing to learn rather than a crash.
+     */
+    private void reportMeshes(ICommandSender sender, World world, ModelFile model, int ox, int oy, int oz) {
+        double total = 0.0;
+        int measured = 0;
+
+        for (TileBuilder.BlockCell cell : TileBuilder.splitByBlock(model)) {
+            TileEntity tileEntity = world.getTileEntity(ox + cell.x, oy + cell.y, oz + cell.z);
+            if (!(tileEntity instanceof TileEntityLittleTiles)) continue;
+
+            for (LittleTile tile : ((TileEntityLittleTiles) tileEntity).getTiles()) {
+                LittleTileCutoutInfo cutout = tile.getCutoutInfo();
+                if (cutout == null) continue;
+
+                List<Triangle3d> triangles;
+                try {
+                    triangles = Mesh3dUtil.meshFromTile(tile.boundingBox, cutout)
+                        .getTriangles();
+                } catch (LinkageError unavailable) {
+                    error(sender, "  mesh oracle unavailable in this environment: " + unavailable);
+                    return;
+                }
+
+                double[] low = { Double.MAX_VALUE, Double.MAX_VALUE, Double.MAX_VALUE };
+                double[] high = { -Double.MAX_VALUE, -Double.MAX_VALUE, -Double.MAX_VALUE };
+                double volume = 0.0;
+                for (Triangle3d triangle : triangles) {
+                    Vector3d a = triangle.getP1(), b = triangle.getP2(), c = triangle.getP3();
+                    // Signed tetrahedron volume against the origin, summed over a closed
+                    // surface: the divergence theorem, and cheaper than any hull.
+                    volume += (a.x * (b.y * c.z - b.z * c.y) + a.y * (b.z * c.x - b.x * c.z)
+                        + a.z * (b.x * c.y - b.y * c.x)) / 6.0;
+                    for (Vector3d p : new Vector3d[] { a, b, c }) {
+                        low[0] = Math.min(low[0], p.x);
+                        low[1] = Math.min(low[1], p.y);
+                        low[2] = Math.min(low[2], p.z);
+                        high[0] = Math.max(high[0], p.x);
+                        high[1] = Math.max(high[1], p.y);
+                        high[2] = Math.max(high[2], p.z);
+                    }
+                }
+
+                volume = Math.abs(volume);
+                total += volume;
+                measured++;
+                info(
+                    sender,
+                    String.format(
+                        "  block %d,%d,%d pos %d,%d,%d: %d tris, bounds %.3f-%.3f %.3f-%.3f %.3f-%.3f, volume %.4f",
+                        Integer.valueOf(cell.x),
+                        Integer.valueOf(cell.y),
+                        Integer.valueOf(cell.z),
+                        Integer.valueOf(cutout.pos.x),
+                        Integer.valueOf(cutout.pos.y),
+                        Integer.valueOf(cutout.pos.z),
+                        Integer.valueOf(triangles.size()),
+                        Double.valueOf(low[0]),
+                        Double.valueOf(high[0]),
+                        Double.valueOf(low[1]),
+                        Double.valueOf(high[1]),
+                        Double.valueOf(low[2]),
+                        Double.valueOf(high[2]),
+                        Double.valueOf(volume)));
+            }
+        }
+        info(
+            sender,
+            String.format(
+                "  %d sloped tiles, total solid volume %.4f blocks",
+                Integer.valueOf(measured),
+                Double.valueOf(total)));
+    }
+
+    /**
+     * Export the placed tiles' real geometry as an OBJ.
+     *
+     * The only way to see what LittleTiles actually built, short of standing in front of it.
+     * `verify` compares our expectation against a tile built from that same expectation, and
+     * the converter's own preview rasterises to the 1/16 grid, so both can agree perfectly
+     * while the geometry is something else. This writes the mod's own `Mesh3d` out and can be
+     * rendered by anything.
+     *
+     * Sloped tiles go through the CSG; plain boxes are written as cubes so a dump can be
+     * compared against the source model as a whole.
+     */
+    private void doDumpMesh(ICommandSender sender, String[] args) throws Exception {
+        if (args.length < 5) throw new WrongUsageException("/ltimport dumpmesh <name> <x> <y> <z> [slopesonly]");
+
+        ModelFile model = ModelFile.read(args[1]);
+        World world = sender.getEntityWorld();
+        int ox = parseInt(sender, args[2]), oy = parseInt(sender, args[3]), oz = parseInt(sender, args[4]);
+        boolean slopesOnly = args.length > 5 && "slopesonly".equals(args[5]);
+
+        File out = new File(Obj2LT.modelDir, model.name + (slopesOnly ? "_slopes" : "") + "_mesh.obj");
+        PrintWriter writer = new PrintWriter(out);
+        int vertices = 0, tiles = 0;
+
+        try {
+            writer.println("# " + model.name + " as LittleTiles built it");
+            for (TileBuilder.BlockCell cell : TileBuilder.splitByBlock(model)) {
+                TileEntity tileEntity = world.getTileEntity(ox + cell.x, oy + cell.y, oz + cell.z);
+                if (!(tileEntity instanceof TileEntityLittleTiles)) continue;
+
+                for (LittleTile tile : ((TileEntityLittleTiles) tileEntity).getTiles()) {
+                    LittleTileCutoutInfo cutout = tile.getCutoutInfo();
+                    if (cutout == null && slopesOnly) continue;
+
+                    List<Triangle3d> triangles = cutout != null ? Mesh3dUtil.meshFromTile(tile.boundingBox, cutout)
+                        .getTriangles() : boxTriangles(tile.boundingBox);
+
+                    for (Triangle3d triangle : triangles) {
+                        for (Vector3d point : new Vector3d[] { triangle.getP1(), triangle.getP2(), triangle.getP3() }) {
+                            writer.printf(
+                                "v %.5f %.5f %.5f%n",
+                                Double.valueOf(point.x + cell.x),
+                                Double.valueOf(point.y + cell.y),
+                                Double.valueOf(point.z + cell.z));
+                        }
+                        writer.printf(
+                            "f %d %d %d%n",
+                            Integer.valueOf(vertices + 1),
+                            Integer.valueOf(vertices + 2),
+                            Integer.valueOf(vertices + 3));
+                        vertices += 3;
+                    }
+                    tiles++;
+                }
+            }
+        } finally {
+            writer.close();
+        }
+        info(
+            sender,
+            String.format(
+                "wrote %s: %d tiles, %d triangles",
+                out.getName(),
+                Integer.valueOf(tiles),
+                Integer.valueOf(vertices / 3)));
+    }
+
+    /** A plain tile's box as triangles, in the same block-local space the CSG produces. */
+    private static List<Triangle3d> boxTriangles(LittleTileBox box) {
+        double x0 = box.minX / 16.0, y0 = box.minY / 16.0, z0 = box.minZ / 16.0;
+        double x1 = box.maxX / 16.0, y1 = box.maxY / 16.0, z1 = box.maxZ / 16.0;
+        double[][] corner = { { x0, y0, z0 }, { x1, y0, z0 }, { x1, y1, z0 }, { x0, y1, z0 }, { x0, y0, z1 },
+            { x1, y0, z1 }, { x1, y1, z1 }, { x0, y1, z1 } };
+        int[][] quads = { { 0, 1, 2, 3 }, { 5, 4, 7, 6 }, { 4, 0, 3, 7 }, { 1, 5, 6, 2 }, { 4, 5, 1, 0 },
+            { 3, 2, 6, 7 } };
+
+        List<Triangle3d> out = new ArrayList<Triangle3d>(12);
+        for (int[] quad : quads) {
+            Vector3d a = vec(corner[quad[0]]), b = vec(corner[quad[1]]), c = vec(corner[quad[2]]),
+                d = vec(corner[quad[3]]);
+            out.add(new Triangle3d(a, b, c));
+            out.add(new Triangle3d(a, c, d));
+        }
+        return out;
+    }
+
+    private static Vector3d vec(double[] xyz) {
+        return new Vector3d(xyz[0], xyz[1], xyz[2]);
+    }
+
+    /**
+     * Report a model's shape layer without touching the world.
+     *
+     * The cheapest check there is, and the one to run first: it resolves every shape id
+     * against the running LittleTiles and every rotation against the orientation table, so a
+     * file the mod cannot place fails here, in one line, rather than half-way through a
+     * quarter-million {@code setBlock} calls.
+     */
+    private void doShapes(ICommandSender sender, String[] args) throws Exception {
+        if (args.length < 2) throw new WrongUsageException("/ltimport shapes <name> [rx=90 ry=180 rz=0]");
+
+        Map<String, String> options = new HashMap<String, String>();
+        for (int i = 2; i < args.length; i++) {
+            int equals = args[i].indexOf('=');
+            if (equals > 0) options.put(
+                args[i].substring(0, equals)
+                    .toLowerCase(),
+                args[i].substring(equals + 1));
+        }
+        ModelFile model = ModelFile.read(args[1])
+            .rotated(
+                Rotation.ofDegrees(
+                    optionDegrees(options, "rx"),
+                    optionDegrees(options, "ry"),
+                    optionDegrees(options, "rz")));
+
+        if (model.shapeCount() == 0) {
+            info(sender, model.name + ": no shapes, every box is a plain cube");
+            return;
+        }
+
+        // Group by everything but the box, since one logical ramp is many boxes sharing a
+        // single shape instance -- that grouping is the thing worth seeing.
+        Map<String, int[]> counts = new java.util.LinkedHashMap<String, int[]>();
+        for (int i = 0; i < model.shapes.length; i += ModelFile.SHAPE_STRIDE) {
+            int[] rotation = java.util.Arrays.copyOfRange(model.shapes, i + 8, i + 17);
+            String key = String.format(
+                "%-22s orientation %2d  size %dx%dx%d  origin %d,%d,%d",
+                ShapeCatalog.name(model.shapes[i + 1]),
+                Integer.valueOf(Orientation.idFor(rotation)),
+                Integer.valueOf(model.shapes[i + 5]),
+                Integer.valueOf(model.shapes[i + 6]),
+                Integer.valueOf(model.shapes[i + 7]),
+                Integer.valueOf(model.shapes[i + 2]),
+                Integer.valueOf(model.shapes[i + 3]),
+                Integer.valueOf(model.shapes[i + 4]));
+            int[] count = counts.get(key);
+            if (count == null) counts.put(key, count = new int[1]);
+            count[0]++;
+        }
+
+        info(sender, model.name + ": " + model.shapeCount() + " shaped boxes of " + model.count());
+        int shown = 0;
+        for (Map.Entry<String, int[]> entry : counts.entrySet()) {
+            if (shown++ >= 20) {
+                info(sender, "  ... and " + (counts.size() - 20) + " more distinct shapes");
+                break;
+            }
+            info(sender, "  " + entry.getValue()[0] + "x  " + entry.getKey());
+        }
+    }
+
+    /** The box-and-colour part of a signature, dropping any cutout suffix. */
+    private static String boxPrefix(String signature) {
+        int cutout = signature.indexOf(",S");
+        return cutout < 0 ? signature : signature.substring(0, cutout);
+    }
+
+    /**
+     * The cutout half of a tile's signature, or "" for a plain cube.
+     *
+     * Every field here is one that can be wrong on its own and wrong invisibly: the shape
+     * (a wedge where a pyramid belongs), the orientation (a roof facing the wrong way), the
+     * size (the right shape at the wrong pitch), and the position (a ramp that steps
+     * discontinuously at a block boundary, which is what a sign error in the per-fragment
+     * arithmetic looks like). None of them throws, so verify is the only thing that catches
+     * them.
+     */
+    private static String describeCutout(LittleTileCutoutInfo cutout) {
+        if (cutout == null) return "";
+        return ",S" + cutout.type.name()
+            + "/"
+            + cutout.orientation
+            + "/"
+            + cutout.size.x
+            + "x"
+            + cutout.size.y
+            + "x"
+            + cutout.size.z
+            + "@"
+            + cutout.pos.x
+            + ","
+            + cutout.pos.y
+            + ","
+            + cutout.pos.z;
+    }
+
     /** Hands over blueprint items, either into the player's inventory or a chest. */
     private void doGive(ICommandSender sender, String[] args, boolean toChest) throws Exception {
         if (args.length < 2) {
@@ -594,6 +981,7 @@ public class CommandLTImport extends CommandBase {
             : DEFAULT_PIECE_BLOCKS;
 
         List<TileBuilder.Piece> pieces = TileBuilder.blueprintPieces(model, pieceBlocks);
+        warnIfBlocksDropped(sender, model);
 
         IInventory target = null;
         if (toChest) {
@@ -715,6 +1103,22 @@ public class CommandLTImport extends CommandBase {
             return new int[] { hit.blockX, hit.blockY, hit.blockZ };
         }
         return new int[] { hit.blockX, hit.blockY + 1, hit.blockZ };
+    }
+
+    /**
+     * A blueprint is a LittleTiles item and can only carry tiles.
+     *
+     * Silence here would be the worst outcome: the blueprint places, looks broadly right,
+     * and is quietly missing whatever the model expressed as plain blocks — which for a
+     * model built at one block per voxel is all of it.
+     */
+    private void warnIfBlocksDropped(ICommandSender sender, ModelFile model) {
+        if (model.blockCount() > 0) {
+            warn(
+                sender,
+                model.blockCount() + " plain block(s) are not in this blueprint; blueprints hold tiles only. "
+                    + "Use /ltimport place for the whole model.");
+        }
     }
 
     private void info(ICommandSender sender, String message) {
