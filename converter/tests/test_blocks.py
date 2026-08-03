@@ -265,11 +265,24 @@ def test_nearest_scales_to_a_modpack_palette():
         metas=np.zeros(4000, dtype=np.int64),
     )
     colours = rng.integers(0, 256, (200_000, 3))
-    # Chunking must not change the answer, and repeats must resolve identically.
-    small_chunk = big.nearest(colours, chunk=50_000)
-    one_shot = big.nearest(colours, chunk=10**9)
-    assert np.array_equal(small_chunk, one_shot)
-    assert np.array_equal(big.nearest(colours[:10]), small_chunk[:10])
+
+    # Chunking must not change the answer. Comparing against a genuinely unchunked run over all
+    # 200k colours is the obvious way to say that, and is what this test used to do -- but
+    # `chunk` bounds the N x P matrix in *entries*, so one shot at this size demands
+    # 200,000 x 4,000 float64s plus intermediates. That measured 43 GB peak: fine on a large
+    # workstation, OOM-killed on any CI runner. It is also circular, since that allocation is
+    # precisely what chunking exists to avoid.
+    #
+    # Two bounded runs at very different chunk sizes cover the same ground -- 50k is dozens of
+    # chunks, 5M is a handful, and agreement between them is what invariance means.
+    many_chunks = big.nearest(colours, chunk=50_000)
+    few_chunks = big.nearest(colours, chunk=5_000_000)
+    assert np.array_equal(many_chunks, few_chunks)
+
+    # The unchunked path still needs covering, so exercise it on a slice whose whole matrix is
+    # ~8 M entries rather than 800 M.
+    assert np.array_equal(big.nearest(colours[:2_000], chunk=10**9), many_chunks[:2_000])
+    assert np.array_equal(big.nearest(colours[:10]), many_chunks[:10])
 
 
 def test_match_rgb_picks_a_block_for_a_colour_it_does_not_have():
