@@ -288,3 +288,73 @@ def test_texture_is_sampled_at_uv_not_baked_to_vertices(tmp_path):
     # A four-vertex quad can only carry four vertex colours; the texture has two.
     assert len(np.unique(colors, axis=0)) >= 2, "texture detail was flattened away"
     assert {0, 255} & set(np.unique(colors).tolist()), "sampling should return the texture's own values"
+
+
+def _scene_voxels(path, origin, blocks_per_unit=1.0, pitch=4):
+    """Voxelize one piece of a scene, on the scene's lattice rather than its own."""
+    return voxelize(
+        load_mesh(path),
+        height_blocks=0,                       # unused in scene mode
+        pitch=pitch,
+        scene_origin=origin,
+        blocks_per_unit=blocks_per_unit,
+    )
+
+
+def test_scene_mode_puts_every_piece_on_one_lattice(box_obj):
+    """Two pieces cut from one model must reassemble exactly.
+
+    This is the whole reason scene mode exists. Voxelized normally, each piece is scaled by
+    its own height and rebased on its own lowest voxel, so two neighbours end up on lattices a
+    fraction of a block apart and the join between them gets a notch. Placing each piece at
+    its reported ``block_offset`` has to put every voxel back exactly where converting the
+    whole thing at once would have put it.
+    """
+    mesh = load_mesh(box_obj)
+    origin = mesh.bounds[0].copy()
+
+    at_origin = _scene_voxels(box_obj, origin)
+    assert at_origin.block_offset == (0, 0, 0)     # the model starts at the scene origin
+
+    cells_per_block = GRID // at_origin.pitch
+    shift = np.array([3.0, 5.0, 2.0])              # whole blocks at 1 block per source unit
+    moved = _scene_voxels(box_obj, origin - shift)
+
+    # Moving the scene origin moves the piece by exactly that, expressed as a placement.
+    assert moved.block_offset == tuple(int(v) for v in shift)
+
+    # And nothing else changes: same voxels, rigidly translated. No resampling, no drift --
+    # which is what lets two neighbouring pieces meet without a step.
+    here = at_origin.indices + np.array(at_origin.block_offset) * cells_per_block
+    there = moved.indices + np.array(moved.block_offset) * cells_per_block
+    assert np.array_equal(
+        here[np.lexsort(here.T)],
+        (there - shift.astype(np.int64) * cells_per_block)[np.lexsort(there.T)],
+    )
+
+
+def test_scene_mode_scale_does_not_depend_on_the_piece(box_obj):
+    """A short piece and a tall one must come out at the same blocks-per-metre.
+
+    Ordinary mode derives the scale from the mesh's own height, which is exactly what makes a
+    district impossible to tile: every piece is a different height, so every piece is a
+    different scale, and they no longer line up however carefully they are placed.
+    """
+    mesh = load_mesh(box_obj)
+    origin = mesh.bounds[0]
+    for blocks_per_unit in (0.5, 1.0, 2.0):
+        voxels = _scene_voxels(box_obj, origin, blocks_per_unit=blocks_per_unit)
+        span = (voxels.indices.max(axis=0) + 1) * voxels.pitch / GRID
+        expected = mesh.extents * blocks_per_unit
+        assert np.allclose(span, expected, atol=voxels.pitch / GRID + 1e-6)
+
+
+def test_scene_mode_needs_both_halves(box_obj):
+    """Half of scene mode is worse than none: a stated scale on a per-piece lattice still
+    drifts, and a shared lattice at a derived scale still rescales each piece."""
+    import pytest
+
+    with pytest.raises(ValueError, match="scene mode needs both"):
+        voxelize(load_mesh(box_obj), height_blocks=8, scene_origin=(0.0, 0.0, 0.0))
+    with pytest.raises(ValueError, match="scene mode needs both"):
+        voxelize(load_mesh(box_obj), height_blocks=8, blocks_per_unit=1.0)

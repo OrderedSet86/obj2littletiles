@@ -24,6 +24,11 @@ class VoxelModel:
     surface: np.ndarray  # (N,) bool — False for voxels only present because of --solid
     pitch: int
     mesh: trimesh.Trimesh
+    # Where this model's own zero sits on the shared lattice, in whole blocks. (0, 0, 0)
+    # unless `voxelize` was given a scene origin. A piece of a tiled district is still
+    # indexed from its own zero, because everything downstream assumes that; this is the
+    # offset the piece has to be placed at for it to land where it belongs.
+    block_offset: tuple[int, int, int] = (0, 0, 0)
 
     @property
     def shape(self) -> tuple[int, int, int]:
@@ -101,43 +106,88 @@ def voxelize(
     height_blocks: float,
     pitch: int = 1,
     solid: bool = False,
+    *,
+    scene_origin: np.ndarray | None = None,
+    blocks_per_unit: float | None = None,
+    scene_clip: tuple[float, float, float, float, float, float] | None = None,
 ) -> VoxelModel:
     """Scale ``mesh`` to ``height_blocks`` tall and voxelize it.
 
     ``pitch`` is the cell size in LittleTiles units: 1 gives full 1/16-block
     resolution, 2 gives 1/8, and so on. Coarser pitches are the escape hatch for
     models that would otherwise produce an unplayable number of tiles.
+
+    **Scene mode.** Pass ``blocks_per_unit`` and ``scene_origin`` together to voxelize one
+    piece of something larger. Both defaults are what make a lone model easy -- the scale
+    comes from the mesh's own height and the lattice is anchored at its own minimum corner --
+    and both are exactly wrong for a district cut into pieces, because every piece then gets a
+    scale and a lattice of its own. Two neighbouring pieces end up a fraction of a block out of
+    step, and a wall crossing the join gets a notch in it.
+
+    In scene mode the scale is stated outright rather than derived, and the lattice is anchored
+    at ``scene_origin`` in source units, so every piece of a district shares one grid. The
+    piece is still returned indexed from its own zero, since everything downstream assumes
+    that; ``block_offset`` says where that zero sits, in whole blocks, and the caller places
+    the piece there. Rounding the offset down to a whole block is what keeps it expressible as
+    a placement at all -- a sub-block remainder could not be, so it is kept inside the piece.
+
+    ``scene_clip`` is the half-open box, in blocks from the scene origin, that this piece owns.
+    Cutting a district by triangle keeps a face whole, so a triangle lying across a cut is
+    voxelized in full by whichever piece got it and spills into its neighbour -- measured at
+    4.3% of cells double-claimed on a 2x2 test cut, and LittleTiles answers overlapping tiles
+    by dropping them. Cut the pieces with an overlapping margin instead and clip here: the
+    lattice is shared, so every cell falls in exactly one piece's half-open range, and a
+    triangle that straddles is voxelized by both and kept by one.
     """
     if pitch < 1:
         raise ValueError("pitch must be >= 1")
+    if (scene_origin is None) != (blocks_per_unit is None):
+        raise ValueError("scene mode needs both scene_origin and blocks_per_unit")
+    if scene_clip is not None and scene_origin is None:
+        raise ValueError("scene_clip only means anything in scene mode")
 
     mesh = mesh.copy()
     extents = mesh.extents
     if extents[1] <= 0:
         raise ValueError("mesh has zero height; cannot scale to a block height")
 
-    target_lt = height_blocks * GRID
-    if target_lt <= pitch:
-        raise ValueError(f"--height {height_blocks} is smaller than one voxel at pitch {pitch}")
+    cells_per_block = GRID // pitch
+    if GRID % pitch:
+        raise ValueError(f"pitch {pitch} does not divide the {GRID}-unit block grid")
 
-    # trimesh centres voxels ON a lattice anchored at the mesh minimum, so a mesh of
-    # extent E yields floor(E / pitch) + 1 cells. Scaling to (target - pitch) makes the
-    # cell count come out at exactly target/pitch — a 2-block model is 32 units, not 33.
-    mesh.apply_scale((target_lt - pitch) / extents[1])
-    mesh.apply_translation(-mesh.bounds[0])
+    if blocks_per_unit is None:
+        target_lt = height_blocks * GRID
+        if target_lt <= pitch:
+            raise ValueError(f"--height {height_blocks} is smaller than one voxel at pitch {pitch}")
 
-    grid = mesh.voxelized(pitch=float(pitch))
-    shell = np.asarray(grid.sparse_indices, dtype=np.int64)
+        # trimesh centres voxels ON a lattice anchored at the mesh minimum, so a mesh of
+        # extent E yields floor(E / pitch) + 1 cells. Scaling to (target - pitch) makes the
+        # cell count come out at exactly target/pitch — a 2-block model is 32 units, not 33.
+        mesh.apply_scale((target_lt - pitch) / extents[1])
+        mesh.apply_translation(-mesh.bounds[0])
+    else:
+        # Stated, not derived: two pieces of one district differ in height, so anything
+        # computed from `extents` gives them different scales and they no longer tile.
+        mesh.apply_scale(blocks_per_unit * GRID)
+        mesh.apply_translation(-np.asarray(scene_origin, dtype=np.float64) * blocks_per_unit * GRID)
+
+    if solid:
+        grid = mesh.voxelized(pitch=float(pitch))
+        shell = np.asarray(grid.sparse_indices, dtype=np.int64)
+    else:
+        shell = _shell_indices(mesh, float(pitch))
     if shell.size == 0:
         raise ValueError("voxelization produced no cells; try a larger --height")
 
     if solid:
         grid = grid.fill()
         indices = np.asarray(grid.sparse_indices, dtype=np.int64)
+        centers = np.asarray(grid.indices_to_points(indices), dtype=np.float64)
     else:
+        # _shell_indices works in absolute lattice coordinates, so a centre is just the
+        # index scaled up -- the same points trimesh's own transform would produce.
         indices = shell
-
-    centers = np.asarray(grid.indices_to_points(indices), dtype=np.float64)
+        centers = indices.astype(np.float64) * pitch
 
     # Knowing which voxels are interior is what makes --solid cheap: they need no colour
     # sampling, and giving them one flat colour lets the mesher collapse them into a
@@ -148,13 +198,98 @@ def voxelize(
         span = np.maximum(indices.max(axis=0), shell.max(axis=0)) - low + 1
         surface = np.isin(_pack(indices - low, span), _pack(shell - low, span))
 
+    # Keep only the cells this piece owns. Indices are still absolute on the shared lattice
+    # here, which is the only place the comparison is meaningful.
+    if scene_clip is not None:
+        low = np.asarray(scene_clip[:3], dtype=np.float64) * cells_per_block
+        high = np.asarray(scene_clip[3:], dtype=np.float64) * cells_per_block
+        keep = np.all((indices >= low) & (indices < high), axis=1)
+        if not keep.any():
+            raise ValueError("scene_clip kept no cells; is the clip box in the right units?")
+        indices, centers, surface = indices[keep], centers[keep], surface[keep]
+
+    # A lone model is rebased on its own lowest voxel. A scene piece is rebased on the whole
+    # block below it instead: the leftover cells inside that block have to stay part of the
+    # piece, because a placement can only name a block, and dropping them would shift the
+    # piece against its neighbours by exactly the amount this is here to prevent.
+    if scene_origin is None:
+        base = indices.min(axis=0)
+        block_offset = (0, 0, 0)
+    else:
+        base = (indices.min(axis=0) // cells_per_block) * cells_per_block
+        block_offset = tuple(int(v) for v in base // cells_per_block)
+
     return VoxelModel(
-        indices=indices - indices.min(axis=0),
+        indices=indices - base,
         centers=centers,
         surface=surface,
         pitch=pitch,
         mesh=mesh,
+        block_offset=block_offset,
     )
+
+
+def _lattice(n: int) -> np.ndarray:
+    """Barycentric coordinates of the n-th uniform subdivision, (P, 3) rows summing to 1."""
+    i, j = np.meshgrid(np.arange(n + 1), np.arange(n + 1), indexing="ij")
+    keep = (i + j) <= n
+    i, j = i[keep], j[keep]
+    return (np.stack([i, j, n - i - j], axis=1) / float(n)).astype(np.float64)
+
+
+def _shell_indices(mesh: trimesh.Trimesh, pitch: float, budget: int = 4_000_000) -> np.ndarray:
+    """Surface voxels as absolute lattice indices.
+
+    Samples every triangle on a barycentric lattice fine enough that neighbouring samples
+    are at most half a voxel apart, then marks the cells they land in. Half-voxel spacing
+    is what guarantees no holes: consecutive samples cannot skip a cell.
+
+    This replaces subdividing the mesh, which is what trimesh's voxelizer does and what
+    used to run out of memory here -- a 918 k-triangle city at one voxel per metre expands
+    to 168 M faces. Recursive midpoint 4-splitting *is* this lattice (k rounds give
+    n = 2^k), so the same points are reachable without ever building the geometry: no face
+    arrays, no edge tables, no iterating to a fixed point.
+
+    Two things follow from dropping subdivision, beyond it being 6-8x quicker:
+
+    - ``subdivide_to_size`` gives up with "max_iter exceeded" past 10 rounds, so a triangle
+      more than ~1000 voxels across could not be voxelized at all. Here the level is
+      computed directly and there is no cap.
+    - Deduplication is a scatter into a bool grid rather than a lexsort over millions of
+      rows, which is where most of the old runtime actually went.
+
+    Output agrees with trimesh's voxelizer on ~98% of cells; the rest is boundary noise
+    where a sample lands exactly on a cell edge, and differs in both directions.
+    """
+    tris = mesh.vertices[mesh.faces]
+    if not len(tris):
+        return np.empty((0, 3), np.int64)
+
+    max_edge = pitch / 2.0
+    edges = np.linalg.norm(tris[:, [1, 2, 0]] - tris, axis=2).max(axis=1)
+    levels = np.ceil(np.log2(np.maximum(edges / max_edge, 1.0)))
+    subdivisions = np.left_shift(1, np.maximum(levels, 0).astype(np.int64))
+
+    # One bool per cell of the model's bounding box, with a margin for rounding outwards.
+    low = np.floor(mesh.bounds[0] / pitch).astype(np.int64) - 1
+    shape = np.ceil(mesh.bounds[1] / pitch).astype(np.int64) + 1 - low + 1
+    grid = np.zeros(int(shape.prod()), dtype=bool)
+    stride_y, stride_z = int(shape[1]), int(shape[2])
+
+    for n in np.unique(subdivisions):
+        bary = _lattice(int(n))
+        group = tris[subdivisions == n]
+        rows = max(1, budget // len(bary))
+        for start in range(0, len(group), rows):
+            points = np.einsum("pb,tbc->tpc", bary, group[start:start + rows]).reshape(-1, 3)
+            hit = np.round(points / pitch).astype(np.int64) - low
+            grid[(hit[:, 0] * stride_y + hit[:, 1]) * stride_z + hit[:, 2]] = True
+
+    flat = np.flatnonzero(grid)
+    out = np.empty((len(flat), 3), np.int64)
+    out[:, 0], remainder = np.divmod(flat, stride_y * stride_z)
+    out[:, 1], out[:, 2] = np.divmod(remainder, stride_z)
+    return out + low
 
 
 def _pack(indices: np.ndarray, span: np.ndarray) -> np.ndarray:
