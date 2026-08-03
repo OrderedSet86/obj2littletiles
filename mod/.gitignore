@@ -35,3 +35,13 @@ addon.local.gradle.kts
 addon.late.local.gradle
 addon.late.local.gradle.kts
 layout.json
+
+# Warm dev server scratch (tools/ltdev.sh)
+.ltdev.log
+.ltdev.cmds
+.ltdev.pid
+
+# Local LittleTiles jar, wired in by dependencies.gradle via rfg.deobf.
+# Not published anywhere, so it is vendored rather than resolved -- but it is a mod
+# binary, not our source.
+libs/
