@@ -1,0 +1,943 @@
+{
+ "name": "vanilla_1710",
+ "description": "Full opaque vanilla 1.7.10 cubes, mean texture colour. Biome-tinted blocks are excluded on purpose. `id` is the numeric block id, needed only by the direct chunk writer.",
+ "source": "client.jar",
+ "entries": [
+  {
+   "block": "minecraft:wool",
+   "id": 35,
+   "meta": 0,
+   "label": "white wool",
+   "texture": "wool_colored_white",
+   "rgb": [
+    222,
+    222,
+    222
+   ]
+  },
+  {
+   "block": "minecraft:wool",
+   "id": 35,
+   "meta": 1,
+   "label": "orange wool",
+   "texture": "wool_colored_orange",
+   "rgb": [
+    219,
+    125,
+    63
+   ]
+  },
+  {
+   "block": "minecraft:wool",
+   "id": 35,
+   "meta": 2,
+   "label": "magenta wool",
+   "texture": "wool_colored_magenta",
+   "rgb": [
+    180,
+    81,
+    189
+   ]
+  },
+  {
+   "block": "minecraft:wool",
+   "id": 35,
+   "meta": 3,
+   "label": "light_blue wool",
+   "texture": "wool_colored_light_blue",
+   "rgb": [
+    107,
+    138,
+    201
+   ]
+  },
+  {
+   "block": "minecraft:wool",
+   "id": 35,
+   "meta": 4,
+   "label": "yellow wool",
+   "texture": "wool_colored_yellow",
+   "rgb": [
+    177,
+    166,
+    39
+   ]
+  },
+  {
+   "block": "minecraft:wool",
+   "id": 35,
+   "meta": 5,
+   "label": "lime wool",
+   "texture": "wool_colored_lime",
+   "rgb": [
+    66,
+    174,
+    57
+   ]
+  },
+  {
+   "block": "minecraft:wool",
+   "id": 35,
+   "meta": 6,
+   "label": "pink wool",
+   "texture": "wool_colored_pink",
+   "rgb": [
+    208,
+    132,
+    153
+   ]
+  },
+  {
+   "block": "minecraft:wool",
+   "id": 35,
+   "meta": 7,
+   "label": "gray wool",
+   "texture": "wool_colored_gray",
+   "rgb": [
+    64,
+    64,
+    64
+   ]
+  },
+  {
+   "block": "minecraft:wool",
+   "id": 35,
+   "meta": 8,
+   "label": "silver wool",
+   "texture": "wool_colored_silver",
+   "rgb": [
+    155,
+    161,
+    161
+   ]
+  },
+  {
+   "block": "minecraft:wool",
+   "id": 35,
+   "meta": 9,
+   "label": "cyan wool",
+   "texture": "wool_colored_cyan",
+   "rgb": [
+    47,
+    111,
+    137
+   ]
+  },
+  {
+   "block": "minecraft:wool",
+   "id": 35,
+   "meta": 10,
+   "label": "purple wool",
+   "texture": "wool_colored_purple",
+   "rgb": [
+    127,
+    62,
+    182
+   ]
+  },
+  {
+   "block": "minecraft:wool",
+   "id": 35,
+   "meta": 11,
+   "label": "blue wool",
+   "texture": "wool_colored_blue",
+   "rgb": [
+    46,
+    57,
+    142
+   ]
+  },
+  {
+   "block": "minecraft:wool",
+   "id": 35,
+   "meta": 12,
+   "label": "brown wool",
+   "texture": "wool_colored_brown",
+   "rgb": [
+    79,
+    51,
+    31
+   ]
+  },
+  {
+   "block": "minecraft:wool",
+   "id": 35,
+   "meta": 13,
+   "label": "green wool",
+   "texture": "wool_colored_green",
+   "rgb": [
+    53,
+    71,
+    27
+   ]
+  },
+  {
+   "block": "minecraft:wool",
+   "id": 35,
+   "meta": 14,
+   "label": "red wool",
+   "texture": "wool_colored_red",
+   "rgb": [
+    151,
+    52,
+    49
+   ]
+  },
+  {
+   "block": "minecraft:wool",
+   "id": 35,
+   "meta": 15,
+   "label": "black wool",
+   "texture": "wool_colored_black",
+   "rgb": [
+    26,
+    22,
+    22
+   ]
+  },
+  {
+   "block": "minecraft:stained_hardened_clay",
+   "id": 159,
+   "meta": 0,
+   "label": "white stained clay",
+   "texture": "hardened_clay_stained_white",
+   "rgb": [
+    210,
+    178,
+    161
+   ]
+  },
+  {
+   "block": "minecraft:stained_hardened_clay",
+   "id": 159,
+   "meta": 1,
+   "label": "orange stained clay",
+   "texture": "hardened_clay_stained_orange",
+   "rgb": [
+    162,
+    84,
+    38
+   ]
+  },
+  {
+   "block": "minecraft:stained_hardened_clay",
+   "id": 159,
+   "meta": 2,
+   "label": "magenta stained clay",
+   "texture": "hardened_clay_stained_magenta",
+   "rgb": [
+    150,
+    88,
+    109
+   ]
+  },
+  {
+   "block": "minecraft:stained_hardened_clay",
+   "id": 159,
+   "meta": 3,
+   "label": "light_blue stained clay",
+   "texture": "hardened_clay_stained_light_blue",
+   "rgb": [
+    113,
+    109,
+    138
+   ]
+  },
+  {
+   "block": "minecraft:stained_hardened_clay",
+   "id": 159,
+   "meta": 4,
+   "label": "yellow stained clay",
+   "texture": "hardened_clay_stained_yellow",
+   "rgb": [
+    186,
+    133,
+    35
+   ]
+  },
+  {
+   "block": "minecraft:stained_hardened_clay",
+   "id": 159,
+   "meta": 5,
+   "label": "lime stained clay",
+   "texture": "hardened_clay_stained_lime",
+   "rgb": [
+    104,
+    118,
+    53
+   ]
+  },
+  {
+   "block": "minecraft:stained_hardened_clay",
+   "id": 159,
+   "meta": 6,
+   "label": "pink stained clay",
+   "texture": "hardened_clay_stained_pink",
+   "rgb": [
+    162,
+    78,
+    79
+   ]
+  },
+  {
+   "block": "minecraft:stained_hardened_clay",
+   "id": 159,
+   "meta": 7,
+   "label": "gray stained clay",
+   "texture": "hardened_clay_stained_gray",
+   "rgb": [
+    58,
+    42,
+    36
+   ]
+  },
+  {
+   "block": "minecraft:stained_hardened_clay",
+   "id": 159,
+   "meta": 8,
+   "label": "silver stained clay",
+   "texture": "hardened_clay_stained_silver",
+   "rgb": [
+    135,
+    107,
+    98
+   ]
+  },
+  {
+   "block": "minecraft:stained_hardened_clay",
+   "id": 159,
+   "meta": 9,
+   "label": "cyan stained clay",
+   "texture": "hardened_clay_stained_cyan",
+   "rgb": [
+    87,
+    91,
+    91
+   ]
+  },
+  {
+   "block": "minecraft:stained_hardened_clay",
+   "id": 159,
+   "meta": 10,
+   "label": "purple stained clay",
+   "texture": "hardened_clay_stained_purple",
+   "rgb": [
+    118,
+    70,
+    86
+   ]
+  },
+  {
+   "block": "minecraft:stained_hardened_clay",
+   "id": 159,
+   "meta": 11,
+   "label": "blue stained clay",
+   "texture": "hardened_clay_stained_blue",
+   "rgb": [
+    74,
+    60,
+    91
+   ]
+  },
+  {
+   "block": "minecraft:stained_hardened_clay",
+   "id": 159,
+   "meta": 12,
+   "label": "brown stained clay",
+   "texture": "hardened_clay_stained_brown",
+   "rgb": [
+    77,
+    51,
+    36
+   ]
+  },
+  {
+   "block": "minecraft:stained_hardened_clay",
+   "id": 159,
+   "meta": 13,
+   "label": "green stained clay",
+   "texture": "hardened_clay_stained_green",
+   "rgb": [
+    76,
+    83,
+    42
+   ]
+  },
+  {
+   "block": "minecraft:stained_hardened_clay",
+   "id": 159,
+   "meta": 14,
+   "label": "red stained clay",
+   "texture": "hardened_clay_stained_red",
+   "rgb": [
+    143,
+    61,
+    47
+   ]
+  },
+  {
+   "block": "minecraft:stained_hardened_clay",
+   "id": 159,
+   "meta": 15,
+   "label": "black stained clay",
+   "texture": "hardened_clay_stained_black",
+   "rgb": [
+    37,
+    23,
+    16
+   ]
+  },
+  {
+   "block": "minecraft:stone",
+   "id": 1,
+   "meta": 0,
+   "label": "stone",
+   "texture": "stone",
+   "rgb": [
+    125,
+    125,
+    125
+   ]
+  },
+  {
+   "block": "minecraft:cobblestone",
+   "id": 4,
+   "meta": 0,
+   "label": "cobblestone",
+   "texture": "cobblestone",
+   "rgb": [
+    123,
+    123,
+    123
+   ]
+  },
+  {
+   "block": "minecraft:mossy_cobblestone",
+   "id": 48,
+   "meta": 0,
+   "label": "mossy cobblestone",
+   "texture": "cobblestone_mossy",
+   "rgb": [
+    104,
+    121,
+    104
+   ]
+  },
+  {
+   "block": "minecraft:stonebrick",
+   "id": 98,
+   "meta": 0,
+   "label": "stone bricks",
+   "texture": "stonebrick",
+   "rgb": [
+    122,
+    122,
+    122
+   ]
+  },
+  {
+   "block": "minecraft:stonebrick",
+   "id": 98,
+   "meta": 1,
+   "label": "mossy stone bricks",
+   "texture": "stonebrick_mossy",
+   "rgb": [
+    115,
+    119,
+    106
+   ]
+  },
+  {
+   "block": "minecraft:stonebrick",
+   "id": 98,
+   "meta": 2,
+   "label": "cracked stone bricks",
+   "texture": "stonebrick_cracked",
+   "rgb": [
+    119,
+    119,
+    119
+   ]
+  },
+  {
+   "block": "minecraft:stonebrick",
+   "id": 98,
+   "meta": 3,
+   "label": "chiselled stone bricks",
+   "texture": "stonebrick_carved",
+   "rgb": [
+    119,
+    119,
+    119
+   ]
+  },
+  {
+   "block": "minecraft:sandstone",
+   "id": 24,
+   "meta": 0,
+   "label": "sandstone",
+   "texture": "sandstone_normal",
+   "rgb": [
+    217,
+    210,
+    157
+   ]
+  },
+  {
+   "block": "minecraft:sandstone",
+   "id": 24,
+   "meta": 1,
+   "label": "chiselled sandstone",
+   "texture": "sandstone_carved",
+   "rgb": [
+    216,
+    208,
+    155
+   ]
+  },
+  {
+   "block": "minecraft:sandstone",
+   "id": 24,
+   "meta": 2,
+   "label": "smooth sandstone",
+   "texture": "sandstone_smooth",
+   "rgb": [
+    220,
+    212,
+    162
+   ]
+  },
+  {
+   "block": "minecraft:brick_block",
+   "id": 45,
+   "meta": 0,
+   "label": "bricks",
+   "texture": "brick",
+   "rgb": [
+    147,
+    100,
+    87
+   ]
+  },
+  {
+   "block": "minecraft:nether_brick",
+   "id": 112,
+   "meta": 0,
+   "label": "nether brick",
+   "texture": "nether_brick",
+   "rgb": [
+    45,
+    23,
+    27
+   ]
+  },
+  {
+   "block": "minecraft:netherrack",
+   "id": 87,
+   "meta": 0,
+   "label": "netherrack",
+   "texture": "netherrack",
+   "rgb": [
+    111,
+    54,
+    53
+   ]
+  },
+  {
+   "block": "minecraft:soul_sand",
+   "id": 88,
+   "meta": 0,
+   "label": "soul sand",
+   "texture": "soul_sand",
+   "rgb": [
+    85,
+    64,
+    52
+   ]
+  },
+  {
+   "block": "minecraft:end_stone",
+   "id": 121,
+   "meta": 0,
+   "label": "end stone",
+   "texture": "end_stone",
+   "rgb": [
+    221,
+    224,
+    165
+   ]
+  },
+  {
+   "block": "minecraft:obsidian",
+   "id": 49,
+   "meta": 0,
+   "label": "obsidian",
+   "texture": "obsidian",
+   "rgb": [
+    20,
+    18,
+    30
+   ]
+  },
+  {
+   "block": "minecraft:dirt",
+   "id": 3,
+   "meta": 0,
+   "label": "dirt",
+   "texture": "dirt",
+   "rgb": [
+    134,
+    96,
+    67
+   ]
+  },
+  {
+   "block": "minecraft:gravel",
+   "id": 13,
+   "meta": 0,
+   "label": "gravel",
+   "texture": "gravel",
+   "rgb": [
+    127,
+    124,
+    123
+   ]
+  },
+  {
+   "block": "minecraft:sand",
+   "id": 12,
+   "meta": 0,
+   "label": "sand",
+   "texture": "sand",
+   "rgb": [
+    219,
+    211,
+    160
+   ]
+  },
+  {
+   "block": "minecraft:clay",
+   "id": 82,
+   "meta": 0,
+   "label": "clay",
+   "texture": "clay",
+   "rgb": [
+    159,
+    164,
+    177
+   ]
+  },
+  {
+   "block": "minecraft:hardened_clay",
+   "id": 172,
+   "meta": 0,
+   "label": "hardened clay",
+   "texture": "hardened_clay",
+   "rgb": [
+    151,
+    93,
+    67
+   ]
+  },
+  {
+   "block": "minecraft:snow",
+   "id": 80,
+   "meta": 0,
+   "label": "snow block",
+   "texture": "snow",
+   "rgb": [
+    240,
+    251,
+    251
+   ]
+  },
+  {
+   "block": "minecraft:glowstone",
+   "id": 89,
+   "meta": 0,
+   "label": "glowstone",
+   "texture": "glowstone",
+   "rgb": [
+    144,
+    118,
+    70
+   ]
+  },
+  {
+   "block": "minecraft:mycelium",
+   "id": 110,
+   "meta": 0,
+   "label": "mycelium",
+   "texture": "mycelium_side",
+   "rgb": [
+    114,
+    88,
+    74
+   ]
+  },
+  {
+   "block": "minecraft:planks",
+   "id": 5,
+   "meta": 0,
+   "label": "oak planks",
+   "texture": "planks_oak",
+   "rgb": [
+    157,
+    128,
+    79
+   ]
+  },
+  {
+   "block": "minecraft:planks",
+   "id": 5,
+   "meta": 1,
+   "label": "spruce planks",
+   "texture": "planks_spruce",
+   "rgb": [
+    104,
+    78,
+    47
+   ]
+  },
+  {
+   "block": "minecraft:planks",
+   "id": 5,
+   "meta": 2,
+   "label": "birch planks",
+   "texture": "planks_birch",
+   "rgb": [
+    196,
+    179,
+    123
+   ]
+  },
+  {
+   "block": "minecraft:planks",
+   "id": 5,
+   "meta": 3,
+   "label": "jungle planks",
+   "texture": "planks_jungle",
+   "rgb": [
+    154,
+    110,
+    77
+   ]
+  },
+  {
+   "block": "minecraft:planks",
+   "id": 5,
+   "meta": 4,
+   "label": "acacia planks",
+   "texture": "planks_acacia",
+   "rgb": [
+    169,
+    92,
+    51
+   ]
+  },
+  {
+   "block": "minecraft:planks",
+   "id": 5,
+   "meta": 5,
+   "label": "dark oak planks",
+   "texture": "planks_big_oak",
+   "rgb": [
+    61,
+    40,
+    18
+   ]
+  },
+  {
+   "block": "minecraft:log",
+   "id": 17,
+   "meta": 0,
+   "label": "oak log",
+   "texture": "log_oak",
+   "rgb": [
+    102,
+    81,
+    50
+   ]
+  },
+  {
+   "block": "minecraft:log",
+   "id": 17,
+   "meta": 1,
+   "label": "spruce log",
+   "texture": "log_spruce",
+   "rgb": [
+    46,
+    29,
+    12
+   ]
+  },
+  {
+   "block": "minecraft:log",
+   "id": 17,
+   "meta": 2,
+   "label": "birch log",
+   "texture": "log_birch",
+   "rgb": [
+    207,
+    206,
+    201
+   ]
+  },
+  {
+   "block": "minecraft:log",
+   "id": 17,
+   "meta": 3,
+   "label": "jungle log",
+   "texture": "log_jungle",
+   "rgb": [
+    87,
+    68,
+    27
+   ]
+  },
+  {
+   "block": "minecraft:log2",
+   "id": 162,
+   "meta": 0,
+   "label": "acacia log",
+   "texture": "log_acacia",
+   "rgb": [
+    105,
+    99,
+    89
+   ]
+  },
+  {
+   "block": "minecraft:log2",
+   "id": 162,
+   "meta": 1,
+   "label": "dark oak log",
+   "texture": "log_big_oak",
+   "rgb": [
+    52,
+    41,
+    23
+   ]
+  },
+  {
+   "block": "minecraft:quartz_block",
+   "id": 155,
+   "meta": 0,
+   "label": "quartz block",
+   "texture": "quartz_block_side",
+   "rgb": [
+    236,
+    233,
+    226
+   ]
+  },
+  {
+   "block": "minecraft:quartz_block",
+   "id": 155,
+   "meta": 1,
+   "label": "chiselled quartz",
+   "texture": "quartz_block_chiseled",
+   "rgb": [
+    232,
+    228,
+    220
+   ]
+  },
+  {
+   "block": "minecraft:quartz_block",
+   "id": 155,
+   "meta": 2,
+   "label": "quartz pillar",
+   "texture": "quartz_block_lines",
+   "rgb": [
+    232,
+    228,
+    220
+   ]
+  },
+  {
+   "block": "minecraft:iron_block",
+   "id": 42,
+   "meta": 0,
+   "label": "iron block",
+   "texture": "iron_block",
+   "rgb": [
+    219,
+    219,
+    219
+   ]
+  },
+  {
+   "block": "minecraft:gold_block",
+   "id": 41,
+   "meta": 0,
+   "label": "gold block",
+   "texture": "gold_block",
+   "rgb": [
+    249,
+    236,
+    79
+   ]
+  },
+  {
+   "block": "minecraft:diamond_block",
+   "id": 57,
+   "meta": 0,
+   "label": "diamond block",
+   "texture": "diamond_block",
+   "rgb": [
+    98,
+    219,
+    214
+   ]
+  },
+  {
+   "block": "minecraft:emerald_block",
+   "id": 133,
+   "meta": 0,
+   "label": "emerald block",
+   "texture": "emerald_block",
+   "rgb": [
+    81,
+    217,
+    117
+   ]
+  },
+  {
+   "block": "minecraft:lapis_block",
+   "id": 22,
+   "meta": 0,
+   "label": "lapis block",
+   "texture": "lapis_block",
+   "rgb": [
+    39,
+    67,
+    138
+   ]
+  },
+  {
+   "block": "minecraft:redstone_block",
+   "id": 152,
+   "meta": 0,
+   "label": "redstone block",
+   "texture": "redstone_block",
+   "rgb": [
+    171,
+    28,
+    9
+   ]
+  },
+  {
+   "block": "minecraft:coal_block",
+   "id": 173,
+   "meta": 0,
+   "label": "coal block",
+   "texture": "coal_block",
+   "rgb": [
+    19,
+    19,
+    19
+   ]
+  }
+ ]
+}
