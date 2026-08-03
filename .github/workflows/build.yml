@@ -1,9 +1,4 @@
-# Build and test both halves. Releasing is a manual run with a version filled in.
-#
-# `fetch-depth: 0` is load-bearing rather than cautious: the GTNH buildscript takes the mod
-# version from `git describe`, so a shallow clone produces a jar named after a commit hash. For
-# the same reason the release path creates the tag *before* building -- otherwise the jar
-# attached to 0.1.0 would be called something else.
+# Build and test both halves on every push and PR. Releasing is a separate workflow.
 name: build
 
 on:
@@ -11,14 +6,6 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
-    inputs:
-      release:
-        description: 'Release version, e.g. 0.1.0. Leave blank to build and test only.'
-        required: false
-        default: ''
-
-permissions:
-  contents: write        # the release job pushes a tag and uploads the jar
 
 jobs:
   converter:
@@ -45,68 +32,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          # The GTNH buildscript takes the mod version from `git describe`, so a shallow clone
+          # names the jar after nothing useful.
           fetch-depth: 0
-
-      - name: Check the version looks like a version
-        if: inputs.release != ''
-        run: |
-          echo "${{ inputs.release }}" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' \
-            || { echo "::error::'${{ inputs.release }}' is not X.Y.Z"; exit 1; }
-          if git rev-parse "${{ inputs.release }}" >/dev/null 2>&1; then
-            echo "::error::tag ${{ inputs.release }} already exists"; exit 1
-          fi
-
-      # Local tag only, so `git describe` names the jar obj2lt-0.1.0.jar rather than
-      # obj2lt-<sha>.jar. It is pushed later, once the build has actually succeeded.
-      - name: Name the build after the release
-        if: inputs.release != ''
-        run: git tag "${{ inputs.release }}"
-
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
       - uses: gradle/actions/setup-gradle@v4
-
       - name: Build
         working-directory: mod
         run: ./gradlew build --no-daemon --stacktrace
-
       - uses: actions/upload-artifact@v4
         with:
           name: mod-jar
           path: mod/build/libs/*.jar
           if-no-files-found: error
-
-  release:
-    if: inputs.release != ''
-    needs: [converter, mod]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: mod-jar
-          path: dist
-
-      - name: Keep only the jar players want
-        run: |
-          rm -f dist/*-dev.jar dist/*-sources.jar
-          ls -la dist
-          test -n "$(ls dist/*.jar 2>/dev/null)" || { echo "::error::no jar to release"; exit 1; }
-
-      # Only now, with both jobs green, does the tag become real.
-      - name: Tag
-        run: |
-          git tag "${{ inputs.release }}"
-          git push origin "${{ inputs.release }}"
-
-      - uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ inputs.release }}
-          name: ${{ inputs.release }}
-          files: dist/*.jar
-          generate_release_notes: true

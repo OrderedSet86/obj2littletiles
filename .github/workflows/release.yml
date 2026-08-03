@@ -1,0 +1,82 @@
+# Cut a release: Actions -> release -> Run workflow -> type the version.
+#
+# Self-contained rather than a job hanging off `build`, so it shows up as its own entry in the
+# Actions sidebar and can be reasoned about on its own. It duplicates a build, which is the
+# price of that; the alternative is passing artifacts between workflows, which is more machinery
+# than this saves.
+#
+# The ordering is the part that is easy to get backwards. The GTNH buildscript takes the mod
+# version from `git describe`, so **the tag has to exist before the build** or the jar attached
+# to 0.1.0 comes out named after a commit hash. So the tag is made locally first, and only
+# pushed once the build and the tests have actually passed -- a failed release leaves nothing
+# behind to clean up.
+name: release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to release, e.g. 0.1.0'
+        required: true
+        type: string
+
+permissions:
+  contents: write        # push the tag, create the release
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check the version, and that it is not already taken
+        run: |
+          echo "${{ inputs.version }}" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' \
+            || { echo "::error::'${{ inputs.version }}' is not X.Y.Z"; exit 1; }
+          if git rev-parse "${{ inputs.version }}" >/dev/null 2>&1; then
+            echo "::error::tag ${{ inputs.version }} already exists"; exit 1
+          fi
+
+      # Local only. This is what makes the jar obj2lt-0.1.0.jar instead of obj2lt-<sha>.jar.
+      - name: Name the build after the release
+        run: git tag "${{ inputs.version }}"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test the converter
+        working-directory: converter
+        run: |
+          pip install -e ".[dev]"
+          python -m pytest -q
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build the mod
+        working-directory: mod
+        run: ./gradlew build --no-daemon --stacktrace
+
+      - name: Keep only the jar players want
+        run: |
+          mkdir -p dist
+          cp mod/build/libs/*.jar dist/
+          rm -f dist/*-dev.jar dist/*-sources.jar
+          ls -la dist
+          test -f "dist/obj2lt-${{ inputs.version }}.jar" \
+            || { echo "::error::expected dist/obj2lt-${{ inputs.version }}.jar, see the listing above"; exit 1; }
+
+      # Only now, with everything green, does the tag become real.
+      - name: Push the tag
+        run: git push origin "${{ inputs.version }}"
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.version }}
+          name: ${{ inputs.version }}
+          files: dist/*.jar
+          generate_release_notes: true
