@@ -174,7 +174,10 @@ Two limits worth knowing:
 
 - **Blocks only.** Tiles need LittleTiles' own tile-entity NBT, and nothing here writes a
   LittleTiles NBT layout from Python on purpose (see `docs/FORMAT.md`) — so a hybrid model
-  gets its blocks written and the tile count reported for `/ltimport place`.
+  gets its blocks written and the tile count reported. A model that is *all* tiles writes
+  an **empty save** here. That is not a dead end: a tiled build still goes in headlessly,
+  through the dedicated server — see [Writing tiles into a
+  world](#writing-tiles-into-a-world-also-headless) directly below.
 - **Numeric block ids.** Chunks store ids, not registry names, so the palette must carry
   an `id` per entry. The shipped vanilla palette does, and `/blockpalette` records them
   for a modded pack.
@@ -192,6 +195,60 @@ its own on load — which happens to agree as long as the mod set is unchanged, 
 coincidence. `--fml-from` copies the real registry across and makes it a fact. Cross-check
 the palette against it first; for GTNH 2.8.4 all 2,233 filtered entries matched the world's
 registry exactly.
+
+### Writing tiles into a world, also headless
+
+**This is the normal way to place a tiled build.** No client, no logging in, no typing in
+chat — you ask for a world and then load into it.
+
+`obj2lt world` cannot write tiles (above). The mod can, and the mod does not need a game
+session: `/ltimport batch` accepts `at=x,y,z` instead of a player position, so a dedicated
+server started from Gradle will do the whole placement from its console and exit.
+
+```sh
+cd mod
+cp *.ltmodel run/server/config/obj2littletiles/
+cp scene.csv  run/server/config/obj2littletiles/
+./headless-import.sh scene.csv                 # everything, at 0,4,0
+```
+
+The world lands in `mod/run/server/world`; copy it into `mod/run/client/saves/` to walk it.
+`headless-import.sh` is a thin wrapper over the underlying trick, which is just piping
+console commands into `runServer`:
+
+```sh
+(echo y; sleep 60; printf 'ltimport batch scene.csv go at=0,4,0\nsave-all\nstop\n') \
+  | ./gradlew runServer --console=plain
+```
+
+**Large builds have to be split.** A placed tile costs roughly 2.8 KB resident while its
+chunk is loaded, and `/ltimport batch` never unloads as it goes, so a few million tiles
+reach `GC overhead limit exceeded` however big the heap is. Pass group prefixes and each
+one runs in its own server session, saving and exiting before the next so the memory comes
+back:
+
+```sh
+./headless-import.sh scene.csv 0,4,0 piece_0_ piece_1_ piece_2_
+```
+
+**Set the spawn, and expect creative.** A server-generated world is survival by default and
+its spawn is wherever the flat generator put it — for a district placed at `0,4,0` that is
+routinely *outside* the build and at bedrock, which looks exactly like "the tiles were
+never placed". The script issues `defaultgamemode creative` every session, and takes the
+spawn from `SPAWN`:
+
+```sh
+SPAWN=345,82,632 ./headless-import.sh scene.csv 0,4,0 piece_0_ piece_1_
+```
+
+Pick a point *on top of the model*, not the centre of its bounding box, or you spawn
+inside a building. Model coordinates are `source - min_corner + at`, and the converter
+prints `source min corner` on every run, so a rooftop in source units converts directly.
+`server.properties` also carries `gamemode=1` so a fresh world starts creative.
+
+Raise the heap first — `obj2lt.serverHeap = 24G` in `gradle.properties` — and size the
+groups so each stays under roughly `heap / 2.8 KB` tiles. A 29.5 M-tile district at 24 G
+wants six or so groups.
 
 ### 2. Place
 

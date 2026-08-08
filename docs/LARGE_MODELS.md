@@ -113,6 +113,48 @@ converter/.venv/bin/python examples/build_city_block.py \
 `--pitch 8` is half-block detail: at full 1/16 resolution a 70x46x84 m block would be a
 billion-cell voxel grid, and architecture has little sub-half-block detail to lose.
 
+## `--solid` does not help framerate. It costs it.
+
+The intuition is that a hollow shell wastes geometry on its inward-facing interior surface, and
+filling it would let those faces cull away. **LittleTiles does not cull faces between adjacent
+opaque tiles at all**, so there is nothing to recover — filling the interior only adds tiles,
+and every one of them emits all six quads whether or not it is buried.
+
+The gate is explicit, in `LittleTilesFaceCuller.ignoreForCulling`:
+
+```java
+return cube.block == null || cube.meta == -1 || cube.block.isOpaqueCube();
+// "Clipping opaque blocks costs more CPU than the saved GPU work is worth."
+```
+
+and `LittleTilesBlockRenderHelper` then calls `renderBlockAllFaces`, which sets vanilla's
+`renderAllFaces = true` and so suppresses every `shouldSideBeRendered` check. The culler that
+does exist only fires for non-opaque tiles matching a neighbour in block, meta *and* colour —
+glass and ice, not `LTColoredBlock`. Cost is linear in tile count, in both render passes
+(`BlockTile.canRenderInPass` returns true for 0 and 1, so a chunk rebuild does all of it twice).
+
+Measured on the 90-block jade dragon, `--colors 24`:
+
+| | tiles | worst block | worst chunk |
+|---|---|---|---|
+| hollow | 291,599 | 446 | 1624 KiB |
+| `--solid` | 374,394 | 525 | 2132 KiB |
+
++28% tiles and roughly half a million additional quads, none of them visible. `--solid` is for
+models whose shell would be cut open by later editing, not for performance.
+
+**The levers that do work** reduce tile count. Same model, same height:
+
+| | tiles | worst block |
+|---|---|---|
+| `--merge-tolerance 12` (default) | 291,599 | 446 |
+| `--merge-tolerance 36` | 205,055 | 281 |
+| `--merge-tolerance 48` | 187,087 | 263 |
+| `--pitch 2` | 104,859 | 165 |
+
+Raising `--merge-tolerance` costs only colour banding and is the first thing to reach for;
+`--pitch 2` halves the resolution but is by far the biggest single win.
+
 ## Dev-runtime memory
 
 RetroFuturaGradle gives the dev server 4 GB and the dev client 6 GB, which is right for the

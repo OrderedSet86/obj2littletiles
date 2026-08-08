@@ -301,6 +301,28 @@ def build_parser() -> argparse.ArgumentParser:
     batch.add_argument("--blocks", action="store_true")
     batch.add_argument("--palette", default=DEFAULT_PALETTE)
     batch.add_argument("--block-fill", type=float, default=1.0)
+    batch.add_argument(
+        "--clips",
+        type=Path,
+        help="CSV of 'name,x0,y0,z0,x1,y1,z1' in blocks from the scene origin: the half-open "
+        "box each piece owns. Cut the pieces with an overlapping margin and give this, and a "
+        "triangle lying across a join is voxelized by both neighbours but kept by exactly "
+        "one. Without it the overlap is double-claimed, and LittleTiles drops overlapping "
+        "tiles, which is what puts gaps along the seams",
+    )
+    batch.add_argument(
+        "--skip-existing",
+        action="store_true",
+        help="skip any piece whose .ltmodel is already in --output, and append to the "
+        "manifest instead of rewriting it — so an interrupted district run resumes",
+    )
+    batch.add_argument(
+        "--no-scene",
+        action="store_true",
+        help="voxelize each piece on its own lattice, as this did before. Pieces of one "
+        "district then sit a fraction of a block out of phase and show gaps along the "
+        "seams; only use it for unrelated models that happen to share a directory",
+    )
     add_slope_flags(batch)
 
     probe = sub.add_parser(
@@ -612,6 +634,14 @@ def cmd_inspect(args: argparse.Namespace) -> int:
     return 0
 
 
+def _try_load(source: Path, up: str):
+    """Load a mesh for the pre-pass, or None; the main loop reports the failure."""
+    try:
+        return load_mesh(source, up=up)
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def cmd_convert_all(args: argparse.Namespace) -> int:
     """Convert a whole scene's worth of pieces at one uniform scale.
 
@@ -629,19 +659,74 @@ def cmd_convert_all(args: argparse.Namespace) -> int:
     args.output.mkdir(parents=True, exist_ok=True)
     manifest_path = args.manifest or args.output / "manifest.csv"
 
+    # One lattice for the whole scene.  Deriving each piece's height from its own extents
+    # and anchoring it to its own bounds -- what this used to do -- leaves neighbouring
+    # tiles a fraction of a block out of phase with each other, and the assembled district
+    # shows thin gaps along every seam.  The scene origin is the lowest corner over all
+    # pieces, so every piece snaps to the same grid.
+    scene_origin = None
+    if not args.no_scene:
+        corners = [m.bounds[0] for m in
+                   (_try_load(source, args.up) for source in sources) if m is not None]
+        if corners:
+            scene_origin = np.min(np.asarray(corners), axis=0)
+            print(f"scene lattice: origin {np.round(scene_origin, 3).tolist()}, "
+                  f"{args.scale} blocks/unit, shared by {len(sources)} pieces")
+
+    clips = {}
+    if args.clips:
+        for line in args.clips.read_text().splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            name, *nums = line.split(",")
+            if len(nums) != 6:
+                print(f"error: {args.clips}: '{name}' needs 6 numbers, got {len(nums)}",
+                      file=sys.stderr)
+                return 1
+            clips[name.strip()] = tuple(float(v) for v in nums)
+        if scene_origin is None:
+            print("error: --clips needs the shared lattice; drop --no-scene", file=sys.stderr)
+            return 1
+        print(f"clip boxes for {len(clips)} piece(s)")
+
+    # A district at sub-block pitch is hours of work, so the manifest is written a row at
+    # a time rather than at the end: an interrupted run then leaves both the .ltmodel files
+    # and their placements, and --skip-existing picks up where it stopped.
+    resuming = args.skip_existing and manifest_path.exists()
+    manifest = manifest_path.open("a" if resuming else "w")
+    if not resuming:
+        manifest.write("# model,x,y,z[,rx,ry,rz] — coordinates are each piece's min corner\n")
+        manifest.flush()
+
     rows = []
     total_tiles = 0
     total_blocks = 0
     failures = 0
+    skipped = 0
 
     for source in sources:
         name = source.stem
+        if args.skip_existing and (args.output / f"{name}.ltmodel").exists():
+            skipped += 1
+            continue
         try:
             mesh = load_mesh(source, up=args.up)
             corner = mesh.bounds[0] * args.scale
             height = mesh.extents[1] * args.scale
 
-            voxels = voxelize(mesh, height_blocks=height, pitch=args.pitch, solid=args.solid)
+            if scene_origin is None:
+                voxels = voxelize(mesh, height_blocks=height, pitch=args.pitch, solid=args.solid)
+            else:
+                voxels = voxelize(
+                    mesh,
+                    height,          # ignored in scene mode; the scale is stated outright
+                    pitch=args.pitch,
+                    solid=args.solid,
+                    blocks_per_unit=args.scale,
+                    scene_origin=scene_origin,
+                    scene_clip=clips.get(name),
+                )
             rgb = segment_colors(
                 sample_colors(voxels),
                 voxels.indices[voxels.surface],
@@ -673,18 +758,23 @@ def cmd_convert_all(args: argparse.Namespace) -> int:
             total_tiles += len(boxes)
             n_blocks = 0 if block_records is None else len(block_records)
             total_blocks += n_blocks
-            rows.append((name, *(int(round(v)) for v in corner), len(boxes)))
-            print(f"{name}: {n_blocks} blocks + {len(boxes)} tiles, {height:.1f} blocks tall")
+            # In scene mode the piece is already rebased on the shared lattice, so its
+            # placement is the block offset voxelize handed back -- not its own corner,
+            # which would re-introduce the rounding this is meant to remove.
+            place = voxels.block_offset if scene_origin is not None else corner
+            x, y, z = (int(round(v)) for v in place)
+            rows.append((name, x, y, z, len(boxes)))
+            manifest.write(f"{name},{x},{y},{z}\n")
+            manifest.flush()
+            print(f"{name}: {n_blocks} blocks + {len(boxes)} tiles, {height:.1f} blocks tall",
+                  flush=True)
         except Exception as e:  # noqa: BLE001 - one bad mesh should not abort the scene
             failures += 1
-            print(f"{name}: FAILED — {type(e).__name__}: {e}", file=sys.stderr)
+            print(f"{name}: FAILED — {type(e).__name__}: {e}", file=sys.stderr, flush=True)
 
-    with manifest_path.open("w") as handle:
-        handle.write("# model,x,y,z[,rx,ry,rz] — coordinates are each piece's min corner\n")
-        for name, x, y, z, tiles in rows:
-            handle.write(f"{name},{x},{y},{z}\n")
-
-    print(f"\n{len(rows)} model(s), {total_blocks} blocks + {total_tiles} tiles total, {failures} failed")
+    manifest.close()
+    print(f"\n{len(rows)} model(s), {total_blocks} blocks + {total_tiles} tiles total, "
+          f"{failures} failed" + (f", {skipped} already present" if skipped else ""))
     print(f"wrote {manifest_path}")
     return 1 if failures else 0
 

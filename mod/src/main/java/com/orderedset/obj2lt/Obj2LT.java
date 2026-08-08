@@ -2,6 +2,7 @@ package com.orderedset.obj2lt;
 
 import java.io.File;
 
+import cpw.mods.fml.common.FMLCommonHandler;
 import cpw.mods.fml.common.Mod;
 import cpw.mods.fml.common.event.FMLPreInitializationEvent;
 import cpw.mods.fml.common.event.FMLServerStartingEvent;
@@ -39,6 +40,25 @@ public class Obj2LT {
         // dedicated server and exactly the case the table exists for.
         String complaint = Orientation.selfCheck();
         if (complaint != null) throw new RuntimeException("[obj2lt] " + complaint);
+
+        // Opt-in, and only when config/ltbench.properties says so, so an ordinary client never
+        // notices this exists.
+        if (event.getSide()
+            .isClient()) registerBench(event.getModConfigurationDirectory());
+    }
+
+    /**
+     * Separate method so the verifier only resolves {@link FpsBench} -- and through it
+     * {@code Minecraft} -- on a client. Inlined, it would drag Minecraft onto a dedicated server.
+     */
+    private static void registerBench(File configDir) {
+        FpsBench bench = new FpsBench(configDir);
+        if (bench.enabled()) {
+            FMLCommonHandler.instance()
+                .bus()
+                .register(bench);
+            System.out.println("[obj2lt] framerate benchmark armed");
+        }
     }
 
     @Mod.EventHandler

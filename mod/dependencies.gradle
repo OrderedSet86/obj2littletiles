@@ -46,7 +46,14 @@ dependencies {
     // This used to be a hand-built jar off the chisel-mesh branch (PRs #141 and #148), vendored
     // in `libs/` because it was on no Maven. That work is released now: 1.6.39 ships the same
     // eight shape templates byte-for-byte, the same `LittleTileShapeMode` set, and the tint fix.
-    devOnlyNonPublishable("com.github.GTNewHorizons:LittleTiles:1.6.39:dev")
+    // -PltJar=/path/to/littletiles-x-dev.jar swaps in a locally built LittleTiles, which is how
+    // the framerate bench A/Bs two builds against one world. A dev jar is already deobfuscated,
+    // so it goes in as a plain file dependency. Without the property, the published one is used.
+    if (project.hasProperty("ltJar")) {
+        devOnlyNonPublishable(files(project.property("ltJar")))
+    } else {
+        devOnlyNonPublishable("com.github.GTNewHorizons:LittleTiles:1.6.39:dev")
+    }
 
     // LittleTiles' own api() dependency; needed for its classes to resolve.
     devOnlyNonPublishable("com.github.GTNewHorizons:ModularUI2:2.3.74-1.7.10:dev")
