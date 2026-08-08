@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
+import net.minecraft.block.Block;
 import net.minecraft.command.CommandBase;
 import net.minecraft.command.ICommandSender;
 import net.minecraft.command.WrongUsageException;
@@ -14,6 +15,11 @@ import net.minecraft.util.ChatComponentText;
 import net.minecraft.world.World;
 import net.minecraft.world.gen.ChunkProviderServer;
 
+import com.creativemd.littletiles.LittleTiles;
+import com.creativemd.littletiles.common.tileentity.TileEntityLittleTiles;
+import com.creativemd.littletiles.common.utils.LittleTile;
+import com.creativemd.littletiles.common.utils.LittleTileMesh;
+import com.creativemd.littletiles.common.utils.small.LittleTileBox;
 import com.orderedset.obj2lt.Obj2LT;
 
 /** {@code /meshimport place <name> [at=x,y,z]} -- place a {@code .ltmesh} in the world. */
@@ -94,6 +100,12 @@ public class CommandMeshImport extends CommandBase {
             ? (ChunkProviderServer) world.getChunkProvider()
             : null;
 
+        // The block a mesh tile is "made of" decides its texture, sound and drop. LTColoredBlock
+        // meta 0 is a 16x16 of pure white, so the baked vertex colours are the whole appearance.
+        Block base = Block.getBlockFromName("littletiles:LTColoredBlock");
+        int meta = 0;
+        if (base == null) throw new WrongUsageException("littletiles:LTColoredBlock is missing");
+
         int placed = 0;
         int outOfRange = 0;
         int offset = 0;
@@ -115,16 +127,25 @@ public class CommandMeshImport extends CommandBase {
             System.arraycopy(mesh.verts, offset, slice, 0, length);
             offset += length;
 
-            boolean set = world.setBlock(bx, by, bz, Obj2LT.blockMesh, 0, 2);
-            // Construct and attach the tile entity rather than letting the chunk create it
-            // lazily. Over thousands of blocks spanning many chunks, relying on lazy creation
-            // silently dropped 528 of 3,166 -- placement has to be told, not asked.
-            TileEntityMesh fresh = new TileEntityMesh();
-            fresh.setGeometry(slice, mesh.fixed);
-            world.setTileEntity(bx, by, bz, fresh);
-
+            boolean set = world.setBlock(bx, by, bz, LittleTiles.blockTile, 0, 2);
             TileEntity te = world.getTileEntity(bx, by, bz);
-            if (te instanceof TileEntityMesh && !((TileEntityMesh) te).isEmpty()) {
+            if (te instanceof TileEntityLittleTiles) {
+                TileEntityLittleTiles little = (TileEntityLittleTiles) te;
+
+                LittleTileMesh tile = new LittleTileMesh(base, meta);
+                // The box is the whole block. It is not the shape of anything -- the triangles do
+                // not respect it and routinely hang outside -- but LittleTiles uses it for
+                // selection, saw, and the tile's own bookkeeping, so it has to be a real box.
+                tile.boundingBox = new LittleTileBox(0, 0, 0, 16, 16, 16);
+                tile.cornerVec = tile.boundingBox.getMinVec();
+                tile.verts = slice;
+                tile.fixed = mesh.fixed;
+                tile.te = little;
+
+                ArrayList<LittleTile> tiles = new ArrayList<LittleTile>();
+                tiles.add(tile);
+                little.setTiles(tiles);
+                little.updateTiles();
                 world.markBlockForUpdate(bx, by, bz);
                 placed++;
             } else if (firstFailure == null) {
