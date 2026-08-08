@@ -57,6 +57,13 @@ CONFIG=run/client/config/ltbench.properties
 CSV=run/client/config/ltbench.csv
 mkdir -p run/client/config logs
 
+# Disarm on the way out, however we leave. FpsBench pins the camera and quits the game after its
+# measurement, so a config left saying autorun=true hijacks the next manual launch of the dev
+# client -- the mouse does nothing and the window closes itself, which reads as the game being
+# broken rather than as a leftover benchmark.
+disarm() { [ -f "$CONFIG" ] && sed -i 's/^autorun .*/autorun        = false/' "$CONFIG"; }
+trap disarm EXIT INT TERM
+
 [ -d "run/client/saves/$WORLD" ] || { echo "no world at run/client/saves/$WORLD" >&2; exit 1; }
 
 # Start from the settings the bench wants rather than whatever was last used interactively.

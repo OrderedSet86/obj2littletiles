@@ -4,6 +4,7 @@ import net.minecraft.block.Block;
 import net.minecraft.block.material.Material;
 import net.minecraft.client.renderer.texture.IIconRegister;
 import net.minecraft.tileentity.TileEntity;
+import net.minecraft.util.AxisAlignedBB;
 import net.minecraft.world.IBlockAccess;
 import net.minecraft.world.World;
 
@@ -67,6 +68,22 @@ public class BlockMesh extends Block {
 
     @Override
     public boolean isNormalCube() {
+        return false;
+    }
+
+    /**
+     * No collision. The block is a handle for getting triangles into a chunk buffer, not the
+     * shape of anything -- its cube has almost nothing to do with the surface drawn through it.
+     * Colliding with the cube would wall a statue off several blocks from where it looks solid,
+     * and placing one without {@code at=} would entomb whoever ran the command.
+     */
+    @Override
+    public AxisAlignedBB getCollisionBoundingBoxFromPool(World world, int x, int y, int z) {
+        return null;
+    }
+
+    @Override
+    public boolean canCollideCheck(int meta, boolean includeLiquid) {
         return false;
     }
 
