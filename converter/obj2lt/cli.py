@@ -12,7 +12,9 @@ from . import GRID, orientations
 from .blocks import assign as assign_blocks
 from .blocks import split as split_blocks
 from .colorize import fill_interior, pack_rgb, reduce_colors, sample_colors, segment_colors
+from . import ltmesh
 from .ltmodel import DEFAULT_BLOCK, DEFAULT_META, SHAPE_STRIDE, LtModel
+from .meshslice import slice_mesh, spill_stats
 from .merge import minimize_tiles, tiles_per_block, tiles_per_chunk
 from .normals import accumulate as accumulate_normals
 from .palette import DEFAULT_PALETTE
@@ -229,6 +231,14 @@ def build_parser() -> argparse.ArgumentParser:
     add_slope_flags(convert)
     convert.add_argument("--max-tiles", type=int, default=0, help="fail if the merged tile count exceeds this")
     convert.add_argument("--preview", type=Path, help="also write an orthographic preview PNG here")
+
+    mesh = sub.add_parser("mesh", help="cut an .obj into a .ltmesh, drawn rather than voxelised")
+    mesh.add_argument("model")
+    mesh.add_argument("--height", type=float, required=True, help="target height in blocks")
+    mesh.add_argument("-o", "--output")
+    mesh.add_argument("--name")
+    mesh.add_argument("--up", choices=("y", "z"), default="y")
+    mesh.add_argument("--rotate", type=parse_rotation, default=(0.0, 0.0, 0.0))
 
     inspect = sub.add_parser("inspect", help="summarise an existing .ltmodel")
     inspect.add_argument("model", type=Path)
@@ -833,6 +843,28 @@ def cmd_world(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_mesh(args) -> int:
+    source = load_mesh(args.model, up=args.up, rotate=args.rotate)
+    sliced = slice_mesh(source, args.height)
+    stats = spill_stats(sliced)
+
+    name = args.name or Path(args.model).stem
+    built = ltmesh.build(sliced, name)
+    out = Path(args.output) if args.output else Path(args.model).with_suffix(".ltmesh")
+    ltmesh.write(built, out)
+
+    print(f"{Path(args.model).name}: {len(source.faces):,} tris -> {built.triangles:,} after "
+          f"splitting at section bounds (+{built.triangles / len(source.faces) - 1:.1%})")
+    print(f"  blocks emitting geometry: {len(built.blocks):,}  "
+          f"(mean {stats['tris_per_block_mean']:.1f} tris, max {stats['tris_per_block_max']:,})")
+    print(f"  size: {built.size[0]}x{built.size[1]}x{built.size[2]} blocks")
+    # The only artefact that matters: geometry filed under a section it is not inside gets
+    # frustum-culled while still on screen.
+    print(f"  triangles crossing a chunk section: {stats['crossing_section']:,}")
+    print(f"  wrote {out} ({out.stat().st_size / 1024:.1f} KiB)")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "convert":
@@ -843,6 +875,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_world(args)
     if args.command == "debug-slope":
         return cmd_debug_slope(args)
+    if args.command == "mesh":
+        return cmd_mesh(args)
     return cmd_inspect(args)
 
 

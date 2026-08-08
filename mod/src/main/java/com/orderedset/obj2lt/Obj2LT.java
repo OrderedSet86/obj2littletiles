@@ -2,9 +2,16 @@ package com.orderedset.obj2lt;
 
 import java.io.File;
 
+import net.minecraft.block.Block;
+
 import cpw.mods.fml.common.FMLCommonHandler;
 import cpw.mods.fml.common.Mod;
+import cpw.mods.fml.common.event.FMLInitializationEvent;
 import cpw.mods.fml.common.event.FMLPreInitializationEvent;
+import cpw.mods.fml.common.registry.GameRegistry;
+
+import com.orderedset.obj2lt.mesh.BlockMesh;
+import com.orderedset.obj2lt.mesh.TileEntityMesh;
 import cpw.mods.fml.common.event.FMLServerStartingEvent;
 
 @Mod(
@@ -25,6 +32,15 @@ public class Obj2LT {
     /** Where the Python converter's .ltmodel files are expected to live. */
     public static File modelDir;
 
+    /**
+     * The block that carries a slice of a drawn mesh.
+     *
+     * Note this makes obj2lt register content, where before it registered none -- which is what
+     * `acceptableRemoteVersions = "*"` was written for. A client without the same jar can no
+     * longer render these, though everything else still degrades gracefully.
+     */
+    public static Block blockMesh;
+
     @Mod.EventHandler
     public void preInit(FMLPreInitializationEvent event) {
         modelDir = new File(event.getModConfigurationDirectory(), "obj2littletiles");
@@ -38,6 +54,10 @@ public class Obj2LT {
         // still looks like a building, so nothing downstream would catch it. Fail here
         // instead. selfCheck returns null when the mapper is not loadable at all, which is a
         // dedicated server and exactly the case the table exists for.
+        blockMesh = new BlockMesh();
+        GameRegistry.registerBlock(blockMesh, "meshblock");
+        GameRegistry.registerTileEntity(TileEntityMesh.class, "obj2ltMesh");
+
         String complaint = Orientation.selfCheck();
         if (complaint != null) throw new RuntimeException("[obj2lt] " + complaint);
 
@@ -62,6 +82,20 @@ public class Obj2LT {
     }
 
     @Mod.EventHandler
+    public void init(FMLInitializationEvent event) {
+        if (event.getSide()
+            .isClient()) registerMeshRenderer();
+    }
+
+    /** Separate so the verifier only resolves the client-only renderer on a client. */
+    private static void registerMeshRenderer() {
+        int id = cpw.mods.fml.client.registry.RenderingRegistry.getNextAvailableRenderId();
+        BlockMesh.renderId = id;
+        cpw.mods.fml.client.registry.RenderingRegistry
+            .registerBlockHandler(new com.orderedset.obj2lt.mesh.MeshRenderer());
+    }
+
+    @Mod.EventHandler
     public void serverStarting(FMLServerStartingEvent event) {
         // The palette dump touches no LittleTiles API, so it registers first and works even
         // in a pack whose LittleTiles is not the one this was built against. Placement does
@@ -71,6 +105,7 @@ public class Obj2LT {
         event.registerServerCommand(new CommandBlockPalette());
         try {
             event.registerServerCommand(new CommandLTImport());
+            event.registerServerCommand(new com.orderedset.obj2lt.mesh.CommandMeshImport());
         } catch (LinkageError e) {
             System.err.println(
                 "[obj2lt] /ltimport unavailable: this pack's LittleTiles is not the version this "
