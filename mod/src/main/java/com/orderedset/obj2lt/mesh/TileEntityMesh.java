@@ -1,6 +1,5 @@
 package com.orderedset.obj2lt.mesh;
 
-import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.network.NetworkManager;
 import net.minecraft.network.Packet;
@@ -62,8 +61,7 @@ public class TileEntityMesh extends TileEntity {
     public void onDataPacket(NetworkManager net, S35PacketUpdateTileEntity packet) {
         readFromNBT(packet.func_148857_g());
         // Geometry changed, so this block and its neighbours have to be re-meshed.
-        worldObj.markBlockRangeForRenderUpdate(xCoord - 1, yCoord - 1, zCoord - 1,
-            xCoord + 1, yCoord + 1, zCoord + 1);
+        worldObj.markBlockRangeForRenderUpdate(xCoord - 1, yCoord - 1, zCoord - 1, xCoord + 1, yCoord + 1, zCoord + 1);
     }
 
     /**
@@ -75,7 +73,6 @@ public class TileEntityMesh extends TileEntity {
     @Override
     @SideOnly(Side.CLIENT)
     public AxisAlignedBB getRenderBoundingBox() {
-        return AxisAlignedBB.getBoundingBox(xCoord - 3, yCoord - 3, zCoord - 3,
-            xCoord + 4, yCoord + 4, zCoord + 4);
+        return AxisAlignedBB.getBoundingBox(xCoord - 3, yCoord - 3, zCoord - 3, xCoord + 4, yCoord + 4, zCoord + 4);
     }
 }

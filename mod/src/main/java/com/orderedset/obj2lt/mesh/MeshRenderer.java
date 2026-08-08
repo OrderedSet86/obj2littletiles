@@ -60,9 +60,11 @@ public class MeshRenderer implements ISimpleBlockRenderingHandler {
 
         final int stride = MeshFile.VERT_STRIDE;
         for (int i = 0; i + 3 * stride <= verts.length; i += 3 * stride) {
-            double x1 = x + verts[i] * scale,          y1 = y + verts[i + 1] * scale,      z1 = z + verts[i + 2] * scale;
-            double x2 = x + verts[i + stride] * scale, y2 = y + verts[i + stride + 1] * scale, z2 = z + verts[i + stride + 2] * scale;
-            double x3 = x + verts[i + 2 * stride] * scale, y3 = y + verts[i + 2 * stride + 1] * scale, z3 = z + verts[i + 2 * stride + 2] * scale;
+            double x1 = x + verts[i] * scale, y1 = y + verts[i + 1] * scale, z1 = z + verts[i + 2] * scale;
+            double x2 = x + verts[i + stride] * scale, y2 = y + verts[i + stride + 1] * scale,
+                z2 = z + verts[i + stride + 2] * scale;
+            double x3 = x + verts[i + 2 * stride] * scale, y3 = y + verts[i + 2 * stride + 1] * scale,
+                z3 = z + verts[i + 2 * stride + 2] * scale;
 
             // Face normal. Vanilla terrain derives lighting per face, but a shader pack reads the
             // normal attribute, and an unset one leaves the whole model lit as if it faced +Y.

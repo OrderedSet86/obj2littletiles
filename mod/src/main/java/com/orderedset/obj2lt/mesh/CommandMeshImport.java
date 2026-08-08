@@ -46,7 +46,11 @@ public class CommandMeshImport extends CommandBase {
         File[] files = Obj2LT.modelDir.listFiles();
         if (files != null) {
             for (File f : files) {
-                if (f.getName().endsWith(".ltmesh")) out.add(f.getName().replace(".ltmesh", ""));
+                if (f.getName()
+                    .endsWith(".ltmesh"))
+                    out.add(
+                        f.getName()
+                            .replace(".ltmesh", ""));
             }
         }
         return out;
@@ -58,8 +62,9 @@ public class CommandMeshImport extends CommandBase {
 
         if ("list".equals(args[0])) {
             List<String> names = names();
-            sender.addChatMessage(new ChatComponentText(
-                names.isEmpty() ? "no .ltmesh files in " + Obj2LT.modelDir : String.join(", ", names)));
+            sender.addChatMessage(
+                new ChatComponentText(
+                    names.isEmpty() ? "no .ltmesh files in " + Obj2LT.modelDir : String.join(", ", names)));
             return;
         }
         if (!"place".equals(args[0]) || args.length < 2) {
@@ -126,24 +131,39 @@ public class CommandMeshImport extends CommandBase {
                 // A placement that reports zero without saying why is the worst kind of failure,
                 // so keep whatever the world actually had at the first block that went wrong.
                 firstFailure = String.format(
-                    "at %d %d %d: setBlock=%s, block=%s, tileEntity=%s", bx, by, bz, set,
-                    world.getBlock(bx, by, bz), te == null ? "null" : te.getClass().getName());
+                    "at %d %d %d: setBlock=%s, block=%s, tileEntity=%s",
+                    bx,
+                    by,
+                    bz,
+                    set,
+                    world.getBlock(bx, by, bz),
+                    te == null ? "null"
+                        : te.getClass()
+                            .getName());
             }
         }
 
         if (placed == 0) {
             throw new WrongUsageException("placed nothing -- " + firstFailure);
         }
-        sender.addChatMessage(new ChatComponentText(String.format(
-            "%s: %,d of %,d blocks, %,d triangles at %d %d %d", mesh.name, placed,
-            mesh.blockCount(), mesh.triangles(), at[0], at[1], at[2])));
+        sender.addChatMessage(
+            new ChatComponentText(
+                String.format(
+                    "%s: %,d of %,d blocks, %,d triangles at %d %d %d",
+                    mesh.name,
+                    placed,
+                    mesh.blockCount(),
+                    mesh.triangles(),
+                    at[0],
+                    at[1],
+                    at[2])));
         if (outOfRange > 0) {
-            sender.addChatMessage(
-                new ChatComponentText(outOfRange + " block(s) outside the world height"));
+            sender.addChatMessage(new ChatComponentText(outOfRange + " block(s) outside the world height"));
         }
         if (placed + outOfRange < mesh.blockCount()) {
-            sender.addChatMessage(new ChatComponentText(
-                (mesh.blockCount() - placed - outOfRange) + " block(s) skipped -- " + firstFailure));
+            sender.addChatMessage(
+                new ChatComponentText(
+                    (mesh.blockCount() - placed - outOfRange) + " block(s) skipped -- " + firstFailure));
         }
     }
 
@@ -151,11 +171,11 @@ public class CommandMeshImport extends CommandBase {
     private static int[] origin(ICommandSender sender, String[] rest) {
         for (String arg : rest) {
             if (arg.startsWith("at=")) {
-                String[] parts = arg.substring(3).split(",");
+                String[] parts = arg.substring(3)
+                    .split(",");
                 if (parts.length != 3) throw new WrongUsageException("at= expects x,y,z");
                 return new int[] { (int) Math.floor(Double.parseDouble(parts[0])),
-                    (int) Math.floor(Double.parseDouble(parts[1])),
-                    (int) Math.floor(Double.parseDouble(parts[2])) };
+                    (int) Math.floor(Double.parseDouble(parts[1])), (int) Math.floor(Double.parseDouble(parts[2])) };
             }
         }
         if (sender instanceof EntityPlayer) {

@@ -20,7 +20,7 @@ import net.minecraft.nbt.NBTTagCompound;
  */
 public final class MeshFile {
 
-    public static final int VERT_STRIDE = 4;   // x, y, z, rgb
+    public static final int VERT_STRIDE = 4; // x, y, z, rgb
 
     public final String name;
     public final int sizeX, sizeY, sizeZ;
@@ -43,8 +43,7 @@ public final class MeshFile {
         this.verts = nbt.getIntArray("verts");
 
         if (blocks.length != counts.length * 3) {
-            throw new IllegalArgumentException(
-                "blocks/counts mismatch: " + blocks.length + " vs " + counts.length * 3);
+            throw new IllegalArgumentException("blocks/counts mismatch: " + blocks.length + " vs " + counts.length * 3);
         }
         long expected = 0;
         for (int c : counts) expected += 3L * c;
