@@ -12,7 +12,7 @@ from . import GRID, orientations
 from .blocks import assign as assign_blocks
 from .blocks import split as split_blocks
 from .colorize import fill_interior, pack_rgb, reduce_colors, sample_colors, segment_colors
-from . import ltmesh
+from . import ltmesh, meshbake
 from .ltmodel import DEFAULT_BLOCK, DEFAULT_META, SHAPE_STRIDE, LtModel
 from .meshslice import slice_mesh, spill_stats
 from .merge import minimize_tiles, tiles_per_block, tiles_per_chunk
@@ -21,7 +21,7 @@ from .palette import DEFAULT_PALETTE
 from .palette import load as load_palette
 from .preview import render
 from .slopes import fit as fit_slopes
-from .voxelize import load_mesh, voxelize
+from .voxelize import load_mesh, load_parts, orient, voxelize
 
 WARN_TILES_PER_BLOCK = 400
 """Above this many tiles in a single block, framerate starts to suffer noticeably."""
@@ -36,6 +36,14 @@ SPIGOT_EXTENDED_CHUNKS mixin, on by default; stock 1.7.10 does not."""
 
 WARN_TILES_PER_CHUNK = int(VANILLA_CHUNK_LIMIT / BYTES_PER_TILE * 0.7)
 """Leave headroom for terrain data and for compression varying by model."""
+
+MESH_BYTES_PER_TRIANGLE = 8.8
+"""Measured gzipped cost of one triangle in a mesh tile entity's NBT (9993 tris -> 88.3 KiB)."""
+
+VANILLA_PACKET_NBT_LIMIT = 32767
+"""PacketBuffer.writeNBTTagCompoundToBuffer writes the gzipped length as a short, so a tile
+entity's description packet is silently truncated above this and the client renders nothing.
+Hodgepodge's MixinPacketBuffer lifts it to an int, and it is on by default."""
 
 
 def parse_color(value: str) -> tuple[int, int, int]:
@@ -234,11 +242,47 @@ def build_parser() -> argparse.ArgumentParser:
 
     mesh = sub.add_parser("mesh", help="cut an .obj into a .ltmesh, drawn rather than voxelised")
     mesh.add_argument("model")
-    mesh.add_argument("--height", type=float, required=True, help="target height in blocks")
+    mesh_scale = mesh.add_mutually_exclusive_group(required=True)
+    mesh_scale.add_argument("--height", type=float, help="target height in blocks")
+    mesh_scale.add_argument(
+        "--scale",
+        type=float,
+        help="blocks per source unit, instead of --height. Use this to match a world's scale "
+        "rather than a size of the model's own: 1.0 on a model exported in metres is life-size",
+    )
     mesh.add_argument("-o", "--output")
     mesh.add_argument("--name")
     mesh.add_argument("--up", choices=("y", "z"), default="y")
     mesh.add_argument("--rotate", type=parse_rotation, default=(0.0, 0.0, 0.0))
+    mesh.add_argument(
+        "--alpha-cutout",
+        type=int,
+        default=meshbake.DEFAULT_ALPHA,
+        metavar="N",
+        help="drop triangles whose texture alpha is below N (default: "
+        f"{meshbake.DEFAULT_ALPHA}, 0 disables). The mod draws every triangle opaque, so "
+        "without this an alpha-cutout material comes out as a solid slab",
+    )
+    mesh.add_argument(
+        "--alpha-rule",
+        choices=meshbake.RULES,
+        default="corners",
+        help="how much of a triangle must be transparent before it is dropped (default: corners)",
+    )
+    mesh.add_argument(
+        "--subdivide",
+        type=float,
+        default=0.0,
+        metavar="BLOCKS",
+        help="bisect edges longer than this many post-scale blocks before sampling the texture, "
+        "for detail painted finer than the mesh is dense (default: 0, off)",
+    )
+    mesh.add_argument(
+        "--double-sided",
+        action="store_true",
+        help="emit every triangle twice, reversed, for parts with inconsistent winding",
+    )
+    mesh.add_argument("--max-block-tris", type=int, default=0, help="fail if any one block owns more triangles")
 
     inspect = sub.add_parser("inspect", help="summarise an existing .ltmodel")
     inspect.add_argument("model", type=Path)
@@ -844,8 +888,26 @@ def cmd_world(args: argparse.Namespace) -> int:
 
 
 def cmd_mesh(args) -> int:
-    source = load_mesh(args.model, up=args.up, rotate=args.rotate)
-    sliced = slice_mesh(source, args.height)
+    parts = [orient(part, up=args.up, rotate=args.rotate) for part in load_parts(args.model)]
+
+    if args.scale is not None:
+        blocks_per_unit = args.scale
+    else:
+        low = np.min([part.bounds[0] for part in parts], axis=0)
+        high = np.max([part.bounds[1] for part in parts], axis=0)
+        if high[1] <= low[1]:
+            raise ValueError("mesh has zero height; cannot scale to a block height")
+        blocks_per_unit = args.height / (high[1] - low[1])
+
+    source, report = meshbake.bake(
+        parts,
+        blocks_per_unit=blocks_per_unit,
+        subdivide=args.subdivide,
+        alpha=args.alpha_cutout,
+        rule=args.alpha_rule,
+        double_sided=args.double_sided,
+    )
+    sliced = slice_mesh(source, args.height, blocks_per_unit=args.scale)
     stats = spill_stats(sliced)
 
     name = args.name or Path(args.model).stem
@@ -853,8 +915,21 @@ def cmd_mesh(args) -> int:
     out = Path(args.output) if args.output else Path(args.model).with_suffix(".ltmesh")
     ltmesh.write(built, out)
 
-    print(f"{Path(args.model).name}: {len(source.faces):,} tris -> {built.triangles:,} after "
-          f"splitting at section bounds (+{built.triangles / len(source.faces) - 1:.1%})")
+    parts_word = "part" if len(report.parts) == 1 else "parts"
+    print(f"{Path(args.model).name}: {report.faces_in:,} tris in {len(report.parts)} {parts_word}")
+    if args.subdivide > 0:
+        print(f"  subdivided at {args.subdivide} blocks: {report.faces_in:,} -> "
+              f"{report.faces_subdivided:,} tris ({report.faces_subdivided / report.faces_in:.1f}x)")
+    if report.faces_dropped:
+        detail = ", ".join(f"{part} {dropped:,}/{total:,}" for part, dropped, total in report.dropped_by_part())
+        print(f"  alpha cutout below {args.alpha_cutout} ({args.alpha_rule}): "
+              f"{report.faces_dropped:,} tris dropped — {detail}")
+    # Only worth saying on a mixed model, where a part arriving untextured is a missing .mtl
+    # or a missing image rather than the way the model was authored.
+    if report.untextured and len(report.untextured) < len(report.parts):
+        print(f"  no texture, coloured from vertices or flat: {', '.join(report.untextured)}", file=sys.stderr)
+    print(f"  {len(source.faces):,} tris -> {built.triangles:,} after splitting at section bounds "
+          f"(+{built.triangles / len(source.faces) - 1:.1%})")
     print(f"  blocks emitting geometry: {len(built.blocks):,}  "
           f"(mean {stats['tris_per_block_mean']:.1f} tris, max {stats['tris_per_block_max']:,})")
     print(f"  size: {built.size[0]}x{built.size[1]}x{built.size[2]} blocks")
@@ -862,6 +937,19 @@ def cmd_mesh(args) -> int:
     # frustum-culled while still on screen.
     print(f"  triangles crossing a chunk section: {stats['crossing_section']:,}")
     print(f"  wrote {out} ({out.stat().st_size / 1024:.1f} KiB)")
+
+    heaviest = stats["tris_per_block_max"] * MESH_BYTES_PER_TRIANGLE
+    if heaviest > VANILLA_PACKET_NBT_LIMIT:
+        print(f"WARNING: the heaviest block needs ~{heaviest / 1024:.0f} KiB of tile-entity NBT. "
+              f"Vanilla 1.7.10 writes a description packet's NBT length as a short, so anything "
+              f"over {VANILLA_PACKET_NBT_LIMIT / 1024:.0f} KiB is truncated and the client renders "
+              f"nothing; Hodgepodge's CHANGE_MAX_NETWORK_NBT_SIZE_LIMIT lifts it. Raise --height "
+              f"or lower --scale to spread the model over more blocks.", file=sys.stderr)
+
+    if args.max_block_tris and stats["tris_per_block_max"] > args.max_block_tris:
+        print(f"ERROR: {stats['tris_per_block_max']:,} triangles in one block exceeds "
+              f"--max-block-tris {args.max_block_tris:,}", file=sys.stderr)
+        return 1
     return 0
 
 

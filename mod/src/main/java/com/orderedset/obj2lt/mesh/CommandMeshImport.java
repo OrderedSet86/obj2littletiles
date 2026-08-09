@@ -19,7 +19,6 @@ import com.creativemd.littletiles.LittleTiles;
 import com.creativemd.littletiles.common.tileentity.TileEntityLittleTiles;
 import com.creativemd.littletiles.common.utils.LittleTile;
 import com.creativemd.littletiles.common.utils.LittleTileMesh;
-import com.creativemd.littletiles.common.utils.small.LittleTileBox;
 import com.orderedset.obj2lt.Obj2LT;
 
 /** {@code /meshimport place <name> [at=x,y,z]} -- place a {@code .ltmesh} in the world. */
@@ -133,13 +132,11 @@ public class CommandMeshImport extends CommandBase {
                 TileEntityLittleTiles little = (TileEntityLittleTiles) te;
 
                 LittleTileMesh tile = new LittleTileMesh(base, meta);
-                // The box is the whole block. It is not the shape of anything -- the triangles do
-                // not respect it and routinely hang outside -- but LittleTiles uses it for
-                // selection, saw, and the tile's own bookkeeping, so it has to be a real box.
-                tile.boundingBox = new LittleTileBox(0, 0, 0, 16, 16, 16);
-                tile.cornerVec = tile.boundingBox.getMinVec();
-                tile.verts = slice;
-                tile.fixed = mesh.fixed;
+                // setMesh derives the bounding box from the triangles. That box is what LittleTiles
+                // collides entities against and what the selection and break raytrace gates on, so a
+                // whole-block one would make every block of the model a solid cube. Triangles that
+                // hang outside their owning block are clipped out of it -- they still draw.
+                tile.setMesh(slice, mesh.fixed);
                 tile.te = little;
 
                 ArrayList<LittleTile> tiles = new ArrayList<LittleTile>();

@@ -42,8 +42,13 @@ def pack_rgb(rgb: np.ndarray) -> np.ndarray:
     return packed
 
 
-def _texture(mesh: trimesh.Trimesh) -> tuple[np.ndarray, np.ndarray] | None:
-    """The mesh's texture image and per-vertex UVs, if it has both."""
+def _texture(mesh: trimesh.Trimesh, mode: str = "RGB") -> tuple[np.ndarray, np.ndarray] | None:
+    """The mesh's texture image and per-vertex UVs, if it has both.
+
+    ``mode`` is the Pillow mode to decode the image into. The mesh path asks for ``"RGBA"``
+    because it has to cut transparent triangles out itself — the mod draws every triangle
+    opaque, so an alpha-cutout material arrives as a solid slab if nobody removes it.
+    """
     visual = getattr(mesh, "visual", None)
     uv = getattr(visual, "uv", None)
     material = getattr(visual, "material", None)
@@ -58,11 +63,11 @@ def _texture(mesh: trimesh.Trimesh) -> tuple[np.ndarray, np.ndarray] | None:
     if image is None:
         return None
 
-    return np.asarray(image.convert("RGB")), np.asarray(uv, dtype=np.float64)
+    return np.asarray(image.convert(mode)), np.asarray(uv, dtype=np.float64)
 
 
-def _sample_texture(image: np.ndarray, uv: np.ndarray) -> np.ndarray:
-    """Nearest-neighbour texture lookup.
+def sample_texture(image: np.ndarray, uv: np.ndarray) -> np.ndarray:
+    """Nearest-neighbour texture lookup. Returns as many channels as ``image`` has.
 
     Nearest, not bilinear: the features that matter on a stylised model are hard-edged —
     an eyebrow, an eye outline — and filtering them would blur exactly the detail this
@@ -133,7 +138,7 @@ def sample_colors(model: VoxelModel, default: tuple[int, int, int] | None = None
             # would only ever resolve detail as fine as the mesh is dense.
             image, uv = texture
             hit_uv = np.einsum("nc,nck->nk", bary, uv[corners])
-            out[start:stop] = _sample_texture(image, hit_uv)
+            out[start:stop] = sample_texture(image, hit_uv)
         else:
             rgb = np.einsum("nc,nck->nk", bary, vcolors[corners])
             out[start:stop] = np.clip(rgb, 0, 255).astype(np.uint8)

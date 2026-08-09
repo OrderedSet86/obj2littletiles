@@ -69,4 +69,14 @@ dependencies {
     // truncated. Hodgepodge's SPIGOT_EXTENDED_CHUNKS mixin lifts that; it is on by default
     // in GTNH, and this makes the dev environment match.
     devOnlyNonPublishable("com.github.GTNewHorizons:Hodgepodge:2.7.175:dev")
+
+    // Runtime only, and only so mesh tiles can be tested against it. A model placed by
+    // /meshimport is thousands of blocks, so moving or copying one is a WorldEdit job rather than
+    // a per-block one, and the triangles ride in the tile entity's NBT where WorldEdit should
+    // carry them without knowing they exist. //rotate and //flip are expected NOT to work --
+    // WorldEdit relocates tile entities without asking the owning mod to transform their
+    // contents, so the blocks move and the triangles inside them do not. GTNH's fork rather than
+    // upstream sk89q because it is the one GTNH ships and it publishes a dev jar, which is
+    // already deobfuscated and so needs no rfg.deobf wrapper.
+    runtimeOnlyNonPublishable("com.github.GTNewHorizons:worldedit-gtnh:v0.0.10:dev")
 }

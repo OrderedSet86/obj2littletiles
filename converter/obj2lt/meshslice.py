@@ -47,19 +47,45 @@ class SlicedMesh:
         return self.order[self.starts[i] : self.starts[i] + self.counts[i]]
 
 
-def scale_to_height(mesh: trimesh.Trimesh, height_blocks: float) -> trimesh.Trimesh:
-    """Scale a copy of ``mesh`` to the given height in blocks, resting its minimum corner on 0.
+def scale_mesh(
+    mesh: trimesh.Trimesh,
+    *,
+    height: float | None = None,
+    blocks_per_unit: float | None = None,
+) -> trimesh.Trimesh:
+    """Scale a copy of ``mesh`` into blocks, resting its minimum corner on 0.
 
     Blocks, not LittleTiles' 1/16 units: the mesh has no grid to snap to, which is the entire
     point of drawing it instead of voxelising it.
+
+    Exactly one of ``height`` and ``blocks_per_unit`` applies. ``height`` derives the scale from
+    the mesh's own bounds, which is what makes a lone model easy to place. ``blocks_per_unit``
+    states it outright -- the same distinction :func:`obj2lt.voxelize.voxelize` draws for scene
+    mode, and the one that matters for anything meant to sit at a world's scale rather than at a
+    size of its own. A model exported in metres at 1.0 blocks per unit comes out life-size, which
+    is the scale a district converts at.
     """
+    if (height is None) == (blocks_per_unit is None):
+        raise ValueError("pass exactly one of height and blocks_per_unit")
+
     mesh = mesh.copy()
-    extents = mesh.extents
-    if extents[1] <= 0:
-        raise ValueError("mesh has zero height; cannot scale to a block height")
-    mesh.apply_scale(height_blocks / extents[1])
+    if blocks_per_unit is not None:
+        if blocks_per_unit <= 0:
+            raise ValueError("blocks per unit must be positive")
+        mesh.apply_scale(blocks_per_unit)
+    else:
+        extents = mesh.extents
+        if extents[1] <= 0:
+            raise ValueError("mesh has zero height; cannot scale to a block height")
+        mesh.apply_scale(height / extents[1])
+
     mesh.apply_translation(-mesh.bounds[0])
     return mesh
+
+
+def scale_to_height(mesh: trimesh.Trimesh, height_blocks: float) -> trimesh.Trimesh:
+    """Scale a copy of ``mesh`` to the given height in blocks."""
+    return scale_mesh(mesh, height=height_blocks)
 
 
 def _clip_polygon(poly, axis: int, value: float):
@@ -133,9 +159,17 @@ def split_at_section_bounds(mesh: trimesh.Trimesh, section: int = SECTION) -> tr
     return split
 
 
-def slice_mesh(mesh: trimesh.Trimesh, height_blocks: float) -> SlicedMesh:
-    """Scale ``mesh`` and group its triangles by the block containing each centroid."""
-    scaled = split_at_section_bounds(scale_to_height(mesh, height_blocks))
+def slice_mesh(
+    mesh: trimesh.Trimesh,
+    height_blocks: float | None = None,
+    *,
+    blocks_per_unit: float | None = None,
+) -> SlicedMesh:
+    """Scale ``mesh`` and group its triangles by the block containing each centroid.
+
+    Takes the same either/or scale as :func:`scale_mesh`.
+    """
+    scaled = split_at_section_bounds(scale_mesh(mesh, height=height_blocks, blocks_per_unit=blocks_per_unit))
     centroids = scaled.triangles.mean(axis=1)
     cells = np.floor(centroids).astype(np.int64)
 

@@ -57,6 +57,73 @@ Consequences of following it:
   still writes ~3,000 blocks for the dragon. Same sections, same draw calls, less geometry.
 - Lighting comes from `getMixedBrightnessForBlock` per block, which is per-block granularity —
   acceptable for a statue, visibly wrong for anything spanning a lighting gradient.
+- Every block a tile occupies is also a thing the player walks into and can hit. LittleTiles
+  collides entities against `LittleTile.boundingBox` and gates the selection and break raytrace on
+  it, so the box cannot be the whole block or the model becomes a solid rectangular blob you can
+  break by clicking any part of. `/meshimport place` therefore hands the triangles to
+  `LittleTileMesh.setMesh`, which derives the box from them; the raytrace then refines onto the
+  triangles themselves, exactly as it already does for a slope. Collision stays a single box per
+  block — 1.7.10 entity physics is AABB-sweep only and has no triangle collider to give it.
+
+## Placing one
+
+```sh
+cd converter
+.venv/bin/obj2lt mesh model.obj --scale 1.0 --up z --name zfy -o zfy.ltmesh
+cp zfy.ltmesh ../mod/run/server/config/obj2littletiles/
+cp zfy.ltmesh ../mod/run/client/config/obj2littletiles/
+cd ../mod && ./gradlew runClient -PltJar=/path/to/meshtile-dev.jar
+```
+
+then in game, `/meshimport place zfy at=0,64,0`. `/meshimport list` shows what is in the config
+directory. **`-PltJar=` is not optional on this branch** — `LittleTileMesh` does not exist in the
+published LittleTiles 1.6.39, so without a locally built jar the mod fails to compile, and a
+prebuilt one silently drops the command at registration.
+
+`--scale` is blocks per source unit and replaces `--height`, exactly as it does for `convert`
+(see [LARGE_MODELS.md](LARGE_MODELS.md)). Use it when the model has to sit at a world's scale
+rather than at a size of its own: an export in metres at `--scale 1.0` is life-size beside a
+district converted at the same number.
+
+### What a character model needs that a stone statue does not
+
+The dragon is one material, opaque, with colour that barely varies. Everything below is a thing
+that only shows up on a model with several textured parts, and every one of them is silent —
+you get a wrong-looking model, not an error.
+
+- **Textures are baked per part, before the parts are merged.** Merging textured parts first makes
+  trimesh pack every image into one atlas and rewrite the UVs; sampling that atlas afterwards
+  reproduces only 80.7% of samples exactly. `meshbake.bake` therefore takes the parts separately,
+  which is why `cmd_mesh` calls `load_parts` rather than `load_mesh`.
+- **Colour is per corner, not per vertex.** A vertex on a UV seam has two correct colours. The
+  `.ltmesh` is a triangle soup anyway, so there is no reason to average them.
+- **Transparent triangles have to be cut out here.** The mod draws every triangle opaque, so an
+  alpha-cutout material arrives as a solid slab: an iris texture that is 91% transparent becomes a
+  disc over the whole eye. `--alpha-cutout` (default 128) drops them; `--alpha-rule centroid`
+  catches holes whose corners are opaque. On a model whose textures have no alpha channel nothing
+  is dropped and the flag costs nothing.
+- **`--subdivide BLOCKS` buys detail finer than the mesh is dense.** Per-corner colour cannot
+  represent anything smaller than a triangle, so a face painted onto four triangles bakes flat.
+  Stated in post-scale blocks; costs triangles with roughly the square of the reduction. Off by
+  default, because a character mesh is usually already dense enough everywhere except its flat
+  overlay parts (eyeshadow, iris, sheer cloth).
+- **`--double-sided` for parts with inconsistent winding.** Hair cards especially. The geometry
+  goes into the back-face-culled terrain buffer, so a card wound the wrong way is invisible from
+  one side. Costs 2× triangles, so check whether it is needed before paying for it.
+
+### The per-block ceiling
+
+Triangles are grouped by the block that owns them, and a block's tile entity ships its whole
+vertex array in one description packet. Vanilla 1.7.10 writes that packet's NBT length as a
+**short** (`PacketBuffer.writeNBTTagCompoundToBuffer`), so above 32 KiB it truncates, the client
+reads null, and the model renders as nothing at all. Hodgepodge's
+`CHANGE_MAX_NETWORK_NBT_SIZE_LIMIT` lifts it to an int and is on by default; GTNH has it, stock
+1.7.10 does not.
+
+`obj2lt mesh` prints the heaviest block and warns past that limit. The lever is scale, not
+triangle count: the same model at a larger `--height` spreads over more blocks and each one gets
+smaller. A life-size figure is the worst case — a 1.9-block model puts all 80,000 triangles into
+6 blocks, ~425 KiB in the heaviest.
 
 ## Architecture B: one tile entity, one VBO, one draw call
 
@@ -76,9 +143,11 @@ B is the bigger prize. A is the safe one and shares the converter work, so A fir
 
 ## Open questions
 
-- **Texture.** The source mesh has UVs into an external image; Minecraft needs an atlas sprite.
-  First cut: ignore UVs, use the baked vertex colours against a solid white sprite, which is what
-  `LTColoredBlock` already does. Real textures mean registering the image into the block atlas.
+- **Texture.** Settled for now: the converter samples the texture per triangle corner and stores
+  packed RGB, drawn against `LTColoredBlock`'s solid white sprite. That is lossy in one specific
+  way — nothing finer than a triangle survives, which `--subdivide` trades triangles against.
+  Real textures mean registering the image into the block atlas and giving `.ltmesh` a UV per
+  vertex; the format has room for it, the renderer does not yet.
 - **Collision.** None initially. A statue does not need it; if it does, a coarse voxel hull from
   the existing pipeline is cheap.
 - **Triangle assignment at block borders.** Assigning by centroid is simple and lets a triangle

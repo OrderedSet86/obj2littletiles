@@ -32,6 +32,53 @@ WORLD=bench ./fps-bench.sh --repeat 3
 Output columns are `label, frames, seconds, fps_mean, ms_p50, ms_p95, ms_p99, fps_1pct_low,
 viewport, chunks`. A screenshot per run lands in `run/client/screenshots/<label>.png`.
 
+## Comparing two models rather than two builds
+
+The default varies the jar and holds the world. Mesh-vs-voxel is the other way round — the same
+statue exists as 71,027 voxel tiles in `bench` and 47,078 triangles in `meshtile`, both placed at
+`0,60,0` — so pass `--jar` and `--worlds`:
+
+```sh
+WARMUP=300 MEASURE=30 RENDER_DIST=16 POS=14,105,-70 ./fps-bench.sh \
+    --jar ~/Games/_endfield_work/lt-jars/meshtile-dev.jar \
+    --worlds bench,meshtile --labels voxel,mesh --shaders --repeat 3
+```
+
+`--worlds` without `--jar` is refused. Holding the build constant is not tidiness: a jar without
+`LittleTileMesh` renders the mesh world as nothing at all, and nothing at all benchmarks extremely
+well.
+
+Build both worlds the same way and at the same origin, or the comparison silently becomes a
+comparison of two camera framings. `headless-import.sh` takes `MODE=mesh` for `.ltmesh` models:
+
+```sh
+LTJAR=~/…/littletiles-…-dev.jar MODE=mesh SPAWN=14,110,-70 \
+    ./headless-import.sh benchmesh9.csv 0,0,0
+```
+
+**Place meshes at a y that is a multiple of 16.** The slicer splits triangles at chunk-section
+planes in the model's own coordinates and placement then adds the origin, so a y of 60 puts every
+split 4 blocks off. Geometry filed under a section it does not sit in is frustum-culled while
+still on screen — the model loses pieces from some angles, which reads as a rendering bug and
+benchmarks as a speedup.
+
+## Was the machine quiet?
+
+Every row carries what the hardware was doing over exactly the interval it describes:
+`gpu_mhz_min, gpu_mhz_mean, gpu_temp_max, cpu_busy_max, throttle, state`. `state` is `clean` or
+`DIRTY-clock` / `DIRTY-cpu` / `DIRTY-throttled`, and a dirty row is called out on stdout as the
+run finishes. Thresholds are `CLOCK_DRIFT_PCT` (default 5) and `CPU_BUSY_MAX` (default 50).
+
+This is not paranoia. A compile in another terminal, or the card drifting down a boost bin as it
+warms over a six-run session, moves frame time by more than the effects being measured, and shows
+up in the timings as nothing but noise. The window comes from the mod itself — `FpsBench` prints
+`[ltbench] window <startMs> <endMs>` — because warm-up is settle-gated and so its length is not
+known in advance.
+
+`throttle` deliberately ignores `GpuIdle` and `ApplicationsClocksSetting`. The latter is set by
+exactly the `nvidia-smi --lock-gpu-clocks` you would apply to make runs comparable in the first
+place, so counting it would mark every properly pinned run as contaminated.
+
 ## Things that silently produce a wrong number
 
 Every one of these was hit while building this, and each produced a plausible-looking result
@@ -63,6 +110,17 @@ against ~0.02 ms of run-to-run noise — the effect is real but barely above the
 
 **A fixed frame-time buffer truncates.** 65,536 entries fills in 14.4 s at 4,500 fps, and the run
 then reports that short duration as though it were the whole measurement. It grows now.
+
+**`date +%s%3N` does not truncate here.** This machine's `date` is uutils coreutils, which ignores
+the width modifier in `%N` and returns full nanoseconds — so a "milliseconds" timestamp becomes a
+19-digit one, every window comparison stops matching, and the contamination columns come back
+`unsampled` rather than wrong. The sampler uses bash's `EPOCHSECONDS` instead.
+
+**Adding a dependency breaks the bench until you fetch it once.** The script runs Gradle
+`--offline`, and `gradlew dependencies` resolves metadata without downloading artifacts — so a
+newly declared mod looks resolved and then fails every run with `No cached version available for
+offline mode`, which reads as the harness being broken. Force the artifacts down once with a task
+that actually resolves the configuration to files before benching.
 
 ## Interpreting it
 

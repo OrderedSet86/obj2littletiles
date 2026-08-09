@@ -23,6 +23,11 @@ Two halves:
 `examples/tree.ltmodel` is a finished file, so the mod half can be tried without installing the
 converter at all: drop it in `config/obj2littletiles/` and `/ltimport place tree`.
 
+There is a second, newer path that does not voxelise at all: `obj2lt mesh` cuts the model into a
+`.ltmesh` of raw triangles and `/meshimport place` draws them, which costs 10–42× less geometry
+than the boxes do. It needs a locally built LittleTiles jar (`-PltJar=`), so it is not what a
+fresh clone gets — see [docs/MESH_RENDER.md](docs/MESH_RENDER.md).
+
 Further reading: [docs/FORMAT.md](docs/FORMAT.md) for the `.ltmodel` format,
 [docs/SLOPES.md](docs/SLOPES.md) for the slope fitter, and
 [docs/LARGE_MODELS.md](docs/LARGE_MODELS.md) for whole scenes, cutting one model into pieces,

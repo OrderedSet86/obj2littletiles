@@ -119,6 +119,8 @@ public final class FpsBench {
     private boolean quitAfter;
 
     private long stageStart;
+    /** Wall clock at which measurement began, for correlating outside samples with these frames. */
+    private long measureStartEpochMs;
     private long lastFrame;
     // Grows on demand. A fixed 65,536 silently truncated a 15 s run at 4,500 fps and then
     // reported the short duration as if it were the whole measurement.
@@ -265,6 +267,9 @@ public final class FpsBench {
     private void enter(Stage next) {
         stage = next;
         stageStart = System.nanoTime();
+        // Wall clock, not nanoTime: the only consumer is fps-bench.sh, correlating this window
+        // against GPU and CPU samples it took from outside the JVM.
+        if (next == Stage.MEASURING) measureStartEpochMs = System.currentTimeMillis();
         System.out.println("[ltbench] " + next);
     }
 
@@ -380,6 +385,11 @@ public final class FpsBench {
             rebuildsWhileMeasuring,
             settleNanos / 1e9);
 
+        // Exactly which wall-clock interval the numbers above describe, so the machine's own state
+        // over that interval can be judged rather than assumed. Timing a frame is pointless if
+        // something else was on the GPU at the time, and that does not show up in the frame times
+        // as anything but noise.
+        System.out.println("[ltbench] window " + measureStartEpochMs + " " + System.currentTimeMillis());
         System.out.println("[ltbench] " + row);
         // A throttled window looks exactly like a catastrophically slow one, and silently
         // recording that would be worse than not measuring at all.

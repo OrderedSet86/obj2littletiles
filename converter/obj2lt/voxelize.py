@@ -64,28 +64,36 @@ def _as_color_visual(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
     return mesh
 
 
-def load_mesh(
-    path,
-    up: str = "y",
-    rotate: tuple[float, float, float] = (0.0, 0.0, 0.0),
-) -> trimesh.Trimesh:
-    """Load an .obj (or anything trimesh reads) as a single colour-carrying mesh.
+def load_parts(path) -> list[trimesh.Trimesh]:
+    """Load an .obj as its separate parts, exactly as the file declares them.
 
-    ``rotate`` applies extra X, Y, Z degrees after the ``up`` correction — the fix for
-    exports that are lying face down or facing the wrong way in model space.
+    One part per ``usemtl``, because that is how trimesh splits a multi-material .obj into a
+    Scene. The voxel path immediately concatenates them; the mesh path does not, because
+    concatenating textured parts makes trimesh pack every texture into one atlas and rewrite
+    the UVs, and sampling that atlas afterwards does not reproduce the per-part textures.
     """
     loaded = trimesh.load(path, process=False)
 
     if isinstance(loaded, trimesh.Scene):
-        parts = [_as_color_visual(g) for g in loaded.dump() if isinstance(g, trimesh.Trimesh)]
+        parts = [g for g in loaded.dump() if isinstance(g, trimesh.Trimesh)]
         if not parts:
             raise ValueError(f"no triangle geometry found in {path}")
-        mesh = trimesh.util.concatenate(parts)
-    elif isinstance(loaded, trimesh.Trimesh):
-        mesh = _as_color_visual(loaded)
-    else:
-        raise ValueError(f"unsupported geometry type in {path}: {type(loaded).__name__}")
+        return parts
+    if isinstance(loaded, trimesh.Trimesh):
+        return [loaded]
+    raise ValueError(f"unsupported geometry type in {path}: {type(loaded).__name__}")
 
+
+def orient(
+    mesh: trimesh.Trimesh,
+    up: str = "y",
+    rotate: tuple[float, float, float] = (0.0, 0.0, 0.0),
+) -> trimesh.Trimesh:
+    """Rotate a loaded mesh into Minecraft's axes, in place.
+
+    ``rotate`` applies extra X, Y, Z degrees after the ``up`` correction — the fix for
+    exports that are lying face down or facing the wrong way in model space.
+    """
     if up == "z":
         # Blender's default .obj export is Z-up; Minecraft is Y-up.
         mesh.apply_transform(trimesh.transformations.rotation_matrix(-np.pi / 2, [1, 0, 0]))
@@ -99,6 +107,17 @@ def load_mesh(
             mesh.apply_transform(trimesh.transformations.rotation_matrix(np.radians(degrees), direction))
 
     return mesh
+
+
+def load_mesh(
+    path,
+    up: str = "y",
+    rotate: tuple[float, float, float] = (0.0, 0.0, 0.0),
+) -> trimesh.Trimesh:
+    """Load an .obj (or anything trimesh reads) as a single colour-carrying mesh."""
+    parts = [_as_color_visual(part) for part in load_parts(path)]
+    mesh = parts[0] if len(parts) == 1 else trimesh.util.concatenate(parts)
+    return orient(mesh, up=up, rotate=rotate)
 
 
 def voxelize(
