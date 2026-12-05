@@ -20,6 +20,7 @@ import net.minecraft.util.Vec3;
 import org.joml.Vector3i;
 
 import com.creativemd.creativecore.common.utils.ColorUtils;
+import com.creativemd.littletiles.LittleTilesConfig;
 import com.creativemd.littletiles.common.utils.LittleTile;
 import com.creativemd.littletiles.common.utils.LittleTileBlock;
 import com.creativemd.littletiles.common.utils.LittleTileBlockColored;
@@ -308,6 +309,10 @@ public class TileBuilder {
      *
      * Boxes are clipped to piece bounds and re-expressed relative to the piece origin, so
      * every coordinate stays inside {@link #MAX_PIECE_UNITS}.
+     *
+     * @throws IllegalArgumentException when {@code pieceBlocks} blocks are wider than {@link #MAX_PIECE_UNITS}
+     * @throws IllegalStateException    when LittleTiles doesn't register {@code multiTiles}
+     * @throws IllegalStateException    when one block is over the tile limit or the byte limit of one blueprint
      */
     public static List<Piece> blueprintPieces(ModelFile model, int pieceBlocks) {
         if (pieceBlocks * GRID > MAX_PIECE_UNITS) {
@@ -364,16 +369,19 @@ public class TileBuilder {
                 region.z0 * GRID);
             int bytes = compressedSize(tag);
 
-            if (bytes > MAX_PIECE_BYTES) {
+            if (bytes > MAX_PIECE_BYTES || boxes.size() > LittleTilesConfig.maxRecipeTiles) {
                 if (region.isSingleBlock()) {
                     throw new IllegalStateException(
                         String.format(
-                            "block %d,%d,%d alone serialises to %d bytes, over the %d-byte packet budget. "
+                            "block %d,%d,%d alone has %d tiles in %d bytes, over the limit of %d tiles or %d bytes "
+                                + "for one blueprint. "
                                 + "Use /ltimport place, or re-convert with a lower --quantize or higher --pitch.",
                             region.x0,
                             region.y0,
                             region.z0,
+                            boxes.size(),
                             bytes,
+                            LittleTilesConfig.maxRecipeTiles,
                             MAX_PIECE_BYTES));
                 }
                 queue.addAll(halve(region));

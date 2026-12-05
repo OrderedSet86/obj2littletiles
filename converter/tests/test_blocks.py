@@ -285,17 +285,20 @@ def test_nearest_scales_to_a_modpack_palette():
     assert np.array_equal(big.nearest(colours[:10]), many_chunks[:10])
 
 
-def test_match_rgb_picks_a_block_for_a_colour_it_does_not_have():
-    """A deliberate substitution: choose this block when the source looks like *that*."""
+def test_match_rgb_picks_a_block_for_a_colour_it_does_not_have(tmp_path):
     import json
 
-    from obj2lt.palette import load as load_palette
+    olive = [105, 104, 48]
+    entries = [
+        {"block": "minecraft:grass", "id": 2, "meta": 0, "rgb": [80, 160, 100], "match_rgb": olive},
+        {"block": "minecraft:stained_hardened_clay", "id": 159, "meta": 13, "rgb": [110, 100, 50]},
+    ]
+    path = tmp_path / "substitution.json"
+    path.write_text(json.dumps({"name": "substitution", "entries": entries}))
 
-    pal = load_palette("gtnh_284_build")
-    i = pal.keys.index("minecraft:grass:0")
-    # Grass renders jade green here but is matched on the olive the source's lawns bake to.
-    assert tuple(pal.rgb[i]) != tuple(pal.match[i])
-    assert pal.nearest(np.array([pal.match[i]]))[0] == i
+    pal = load_palette(path)
+    assert pal.nearest(np.array([olive]))[0] == 0
+    assert pal.nearest(np.array([[110, 100, 50]]))[0] == 1
 
 
 def test_nearest_is_exact_on_palette_colours():

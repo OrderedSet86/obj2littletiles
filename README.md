@@ -114,41 +114,6 @@ Only full opaque cubes are in it, and biome-tinted blocks (grass, leaves) are de
 left out — their textures are greyscale and tinted at runtime, so a sampled colour would
 be wrong.
 
-### Palettes for a modpack
-
-A pack's palette can only be read from the running game. Numeric block ids are handed out
-at world creation and recorded in that world's `level.dat`, and a modded block's texture
-cannot be found from its jar — the block→icon mapping lives in code. So the mod carries a
-dumper:
-
-```
-/blockpalette gtnh_284
-```
-
-It walks the block registry, keeps full opaque cubes with no tile entity, and averages
-each block's own side texture. The texture comes from the **stitched atlas read back off
-the GPU**, not from the sprite: `TextureMap` frees a sprite's pixel data once uploaded and
-keeps it only for animated ones, so asking the sprite directly returns nothing for all but
-a handful of blocks. Blocks whose colour depends on the world (`colorMultiplier !=
-getRenderColor`) are skipped for the same reason vanilla's grass is.
-
-Output lands in `config/obj2littletiles/`. GTNH 2.8.4 gives 4,167 entries from 960 blocks.
-
-That raw dump is too permissive to build with — the matcher will reach for an ore or a
-machine casing whenever it is the closest colour. `palettes/filter_palette.py` cuts it down
-to an **allowlist** of decorative mods:
-
-```sh
-python3 palettes/filter_palette.py palettes/gtnh_284.json -o palettes/gtnh_284_build.json
-```
-
-Matching is on the **registry name, never the texture name**. Texture names produce
-convincing false positives: `chisel:sand_snakestone` is not a falling block,
-`chisel:technical/pipesLarge` is not a pipe, and `chisel:iron/terrain-iron-crate-light` is
-a lighter shade rather than a light source — filtering on `light` alone would have thrown
-away 270 usable blocks. Falling blocks are excluded outright, since anything that obeys
-gravity collapses the first time the build is disturbed.
-
 **Blueprints cannot carry blocks.** `/ltimport give` and `chest` produce LittleTiles recipe
 items, which hold tiles only; the mod warns and skips them. Use `/ltimport place`, or write
 the world directly.
@@ -178,9 +143,8 @@ Two limits worth knowing:
   an **empty save** here. That is not a dead end: a tiled build still goes in headlessly,
   through the dedicated server — see [Writing tiles into a
   world](#writing-tiles-into-a-world-also-headless) directly below.
-- **Numeric block ids.** Chunks store ids, not registry names, so the palette must carry
-  an `id` per entry. The shipped vanilla palette does, and `/blockpalette` records them
-  for a modded pack.
+- **Numeric block ids.** A chunk stores a numeric id for each block, so `obj2lt world` skips a
+  block whose palette entry doesn't have an `id`. Each entry of `vanilla_1710.json` has an `id`.
 
 For a modded pack, add `--fml-from`:
 
@@ -189,12 +153,10 @@ obj2lt world city.ltmodel -o ~/saves/wuling --base flat \
   --fml-from "~/instances/GTNH/.minecraft/saves/New World"
 ```
 
-A pack hands out block ids when a world is created and records the mapping in that world's
-`level.dat` under `FML`. A world written from scratch has no mapping, so the game assigns
-its own on load — which happens to agree as long as the mod set is unchanged, but only by
-coincidence. `--fml-from` copies the real registry across and makes it a fact. Cross-check
-the palette against it first; for GTNH 2.8.4 all 2,233 filtered entries matched the world's
-registry exactly.
+Forge assigns block ids when Forge creates a world, and saves the mapping under `FML` in the
+`level.dat` of the world. A world that `obj2lt world` writes from scratch doesn't have a
+mapping, so Forge assigns ids on the first load, and those ids can differ from the ids in the
+palette. `--fml-from` copies the mapping of a real world into the new world.
 
 ### Writing tiles into a world, also headless
 

@@ -17,7 +17,7 @@ import cpw.mods.fml.common.event.FMLServerStartingEvent;
     // Without this, FML defaults to "only this version" and would refuse a client that
     // does not carry the identical jar, which for a server-side tool is pure friction.
     acceptableRemoteVersions = "*",
-    dependencies = "required-after:littletiles")
+    dependencies = "required-after:littletiles@[1.6.67,)")
 public class Obj2LT {
 
     public static final String MODID = "obj2lt";
@@ -63,20 +63,6 @@ public class Obj2LT {
 
     @Mod.EventHandler
     public void serverStarting(FMLServerStartingEvent event) {
-        // The palette dump touches no LittleTiles API, so it registers first and works even
-        // in a pack whose LittleTiles is not the one this was built against. Placement does
-        // touch it, and a version gap shows up as a LinkageError when that command class
-        // loads -- worth degrading to "the palette still works" rather than taking the whole
-        // mod down with it.
-        event.registerServerCommand(new CommandBlockPalette());
-        try {
-            event.registerServerCommand(new CommandLTImport());
-        } catch (LinkageError e) {
-            System.err.println(
-                "[obj2lt] /ltimport unavailable: this pack's LittleTiles is not the version this "
-                    + "mod was built against ("
-                    + e
-                    + "). /blockpalette still works.");
-        }
+        event.registerServerCommand(new CommandLTImport());
     }
 }
