@@ -2,8 +2,8 @@ package com.orderedset.obj2lt;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
@@ -26,54 +26,37 @@ import com.creativemd.littletiles.common.utils.LittleTileBlock;
 import com.creativemd.littletiles.common.utils.LittleTileBlockColored;
 import com.creativemd.littletiles.common.utils.LittleTileCutoutInfo;
 import com.creativemd.littletiles.common.utils.small.LittleTileBox;
+import com.github.bsideup.jabel.Desugar;
 
 import cpw.mods.fml.common.registry.GameRegistry;
 
 /**
- * Turns a {@link ModelFile}'s flat box list into actual LittleTiles data.
+ * {@code TileBuilder} turns the box list of a {@link ModelFile} into LittleTiles tiles.
  *
- * Tiles are built through LittleTiles' own classes rather than by hand-writing NBT keys,
- * so a change to the mod's tile serialisation can't silently invalidate our output. The
- * only layout written by hand is the short {@code ItemRecipe} blueprint stack wrapper.
+ * TileBuilder builds each tile as a LittleTiles object, and LittleTiles serialises the tile. Tile NBT written by hand
+ * would be wrong after a change of the tile NBT in LittleTiles.
  */
 public class TileBuilder {
 
-    /** LittleTiles subdivisions per block. Hardcoded to 16 throughout the GTNH fork. */
-    public static final int GRID = 16;
+    /** LittleTiles subdivisions per block. */
+    public static final int GRID = LittleTile.maxPos;
 
     /**
-     * Maximum extent of a single blueprint piece, in LittleTiles units.
+     * Byte budget for the compressed stack NBT of one blueprint piece.
      *
-     * PlacementHelper.getSize and getInternalOffset truncate box coordinates to a signed
-     * byte, so a blueprint wider than 127 units on any axis computes a garbage placement
-     * offset. 7 blocks keeps a comfortable margin.
-     */
-    public static final int MAX_PIECE_UNITS = 7 * GRID;
-
-    /**
-     * Byte budget for one blueprint piece's compressed stack NBT.
-     *
-     * Placing a blueprint sends the whole ItemStack from client to server in a
-     * LittlePlacePacket, and C17PacketCustomPayload's constructor throws
-     * "Payload may not be larger than 32k" above 32767 bytes. Hodgepodge lifts the
-     * equivalent limit on S3F (server to client) but not on C17, so this bites on real
-     * GTNH too. The margin covers the channel name, discriminator and the packet's other
-     * fields.
+     * {@code LittlePlacePacket.writeBytes()} of LittleTiles writes the whole blueprint stack to the packet from client
+     * to server. The constructor of {@code C17PacketCustomPayload} throws "Payload may not be larger than 32k" for a
+     * payload of 32767 bytes or more. Hodgepodge has a mixin for the size limit of the S3F packet from server to
+     * client, and doesn't have a mixin for C17. The margin below 32767 is for the channel name, the discriminator, and
+     * the other fields of the packet.
      */
     public static final int MAX_PIECE_BYTES = 28_000;
 
-    /**
-     * A model's boxes grouped by the block cell they belong to, in local 0..16 coords.
-     *
-     * Each entry is {@code minX, minY, minZ, maxX, maxY, maxZ, rgb, shapeOffset}, where
-     * {@code shapeOffset} indexes {@link ModelFile#shapes} or is -1 for a plain cube.
-     */
+    /** Each coordinate of a fragment box is local to the block, and is from 0 to {@link #GRID}. */
     public static class BlockCell {
 
-        public static final int LOCAL_STRIDE = 8;
-
         public final int x, y, z;
-        public final List<int[]> boxes = new ArrayList<int[]>();
+        public final List<Fragment> fragments = new ArrayList<>();
 
         BlockCell(int x, int y, int z) {
             this.x = x;
@@ -82,39 +65,16 @@ public class TileBuilder {
         }
     }
 
-    public static Block resolveBlock(ModelFile model) {
-        Block block = Block.getBlockFromName(model.block);
-        if (block == null || block instanceof BlockAir) {
-            // LittleTileBlock.loadTileExtra throws on air, which would drop every tile.
-            throw new IllegalArgumentException("unknown or air base block: " + model.block);
-        }
-        return block;
-    }
-
-    /** One palette entry resolved against the block registry. */
-    public static class PaletteEntry {
-
-        public final Block block;
-        public final int meta;
-
-        PaletteEntry(Block block, int meta) {
-            this.block = block;
-            this.meta = meta;
-        }
-    }
-
     /**
-     * Resolve a model's palette of "name:meta" strings against the block registry.
+     * Resolve the "name:meta" palette entries of a model against the block registry.
      *
-     * An unresolved name yields null rather than throwing, so one absent mod costs only
-     * the blocks that used it and the caller can report how many; a palette built for
-     * another pack should place what it can. Registry names contain a colon themselves,
-     * so the metadata is split off the *last* one.
+     * The returned entry of an unknown or air block is null.
      */
     public static PaletteEntry[] resolvePalette(ModelFile model) {
         PaletteEntry[] out = new PaletteEntry[model.palette.length];
         for (int i = 0; i < out.length; i++) {
             String entry = model.palette[i];
+            // a registry name such as minecraft:stone has a colon too
             int split = entry.lastIndexOf(':');
             int meta = 0;
             String name = entry;
@@ -123,42 +83,49 @@ public class TileBuilder {
                     meta = Integer.parseInt(entry.substring(split + 1));
                     name = entry.substring(0, split);
                 } catch (NumberFormatException ignored) {
-                    // no trailing metadata, so the whole string is the registry name
+                    // the entry doesn't end in metadata, so the whole entry is the registry name
                 }
             }
             Block block = Block.getBlockFromName(name);
-            out[i] = (block == null || block instanceof BlockAir) ? null : new PaletteEntry(block, meta);
+            out[i] = isMissingOrAir(block) ? null : new PaletteEntry(block, meta);
         }
         return out;
     }
 
+    private static boolean isMissingOrAir(Block block) {
+        return block == null || block instanceof BlockAir;
+    }
+
     /**
-     * Split every box at block boundaries and group the fragments by block cell.
+     * Split each box at block boundaries and group the fragments by block cell.
      *
-     * The direct-placement path stores boxes in coordinates local to their block, so the
-     * splitting LittleTiles would do at blueprint-placement time has to happen here.
+     * A LittleTiles tile box is in coordinates local to the block of the tile. {@code LittleTilePlacementPlan} of
+     * LittleTiles splits a box at block boundaries only for a blueprint.
      *
-     * A sloped box splits exactly the same way. **The cutout is never clipped** -- only the
-     * box is. "Clamp the cutout too" is the obvious instinct and it is wrong: the box's job is
-     * purely to select which part of the shape this tile shows, so a shape spanning four
-     * blocks keeps its full extent in all four fragments and only its {@code pos} shifts. That
-     * is what makes one logical ramp render as one continuous surface rather than four wedges.
+     * {@code splitByBlock()} clips the box of a sloped tile at block boundaries, and doesn't clip the cutout. The tile
+     * has the part of the shape inside the tile box. When the cutout is clipped to the box, one ramp is a separate
+     * wedge in each block.
      */
     public static List<BlockCell> splitByBlock(ModelFile model) {
         Map<Long, BlockCell> cells = new HashMap<Long, BlockCell>();
         List<BlockCell> ordered = new ArrayList<BlockCell>();
 
-        for (int i = 0; i < model.boxes.length; i += ModelFile.STRIDE) {
+        for (int i = 0; i < model.boxes.length; i += ModelFile.BOX_STRIDE) {
             int minX = model.boxes[i], minY = model.boxes[i + 1], minZ = model.boxes[i + 2];
             int maxX = model.boxes[i + 3], maxY = model.boxes[i + 4], maxZ = model.boxes[i + 5];
-            int rgb = model.boxes[i + 6];
-            int shape = model.shapeOf(i / ModelFile.STRIDE);
+            int rgb = model.boxes[i + ModelFile.BOX_RGB];
+            int shapeOffset = model.shapeOffsetOf(i / ModelFile.BOX_STRIDE);
 
             for (int bx = Math.floorDiv(minX, GRID); bx <= Math.floorDiv(maxX - 1, GRID); bx++) {
                 for (int by = Math.floorDiv(minY, GRID); by <= Math.floorDiv(maxY - 1, GRID); by++) {
                     for (int bz = Math.floorDiv(minZ, GRID); bz <= Math.floorDiv(maxZ - 1, GRID); bz++) {
-                        int[] local = new int[] { clampLow(minX, bx), clampLow(minY, by), clampLow(minZ, bz),
-                            clampHigh(maxX, bx), clampHigh(maxY, by), clampHigh(maxZ, bz), rgb, shape };
+                        LittleTileBox local = new LittleTileBox(
+                            clampLow(minX, bx),
+                            clampLow(minY, by),
+                            clampLow(minZ, bz),
+                            clampHigh(maxX, bx),
+                            clampHigh(maxY, by),
+                            clampHigh(maxZ, bz));
 
                         long key = (((long) bx & 0xFFFFF) << 40) | (((long) by & 0xFFFFF) << 20)
                             | ((long) bz & 0xFFFFF);
@@ -168,7 +135,7 @@ public class TileBuilder {
                             cells.put(key, cell);
                             ordered.add(cell);
                         }
-                        cell.boxes.add(local);
+                        cell.fragments.add(new Fragment(local, rgb, shapeOffset));
                     }
                 }
             }
@@ -184,19 +151,24 @@ public class TileBuilder {
         return Math.min(value - blockIndex * GRID, GRID);
     }
 
-    /** Build a single tile. {@code box} coordinates are used verbatim. */
-    public static LittleTile makeTile(Block block, int meta, int rgb, LittleTileBox box) {
-        return makeTile(block, meta, rgb, box, null);
+    public static List<LittleTile> buildTiles(BlockCell cell, Block block, ModelFile model) {
+        List<LittleTile> tiles = new ArrayList<>(cell.fragments.size());
+        for (Fragment fragment : cell.fragments) {
+            tiles.add(
+                makeTile(
+                    block,
+                    model.meta,
+                    fragment.rgb(),
+                    fragment.box(),
+                    buildCutout(model, fragment, cell.x, cell.y, cell.z)));
+        }
+        return tiles;
     }
 
     /**
-     * Build a single tile, optionally carving it with a cutout.
+     * Build a tile, and cut the tile by {@code cutout} when {@code cutout} isn't null.
      *
-     * The cutout does not need writing by hand anywhere: {@code LittleTile.saveTileCore} emits
-     * it alongside {@code bBox0*}, and both the direct-placement path
-     * ({@code TileEntityLittleTiles.setTiles}) and the blueprint path
-     * ({@link #blueprintTag}, via {@code saveTile}) go through LittleTiles' own serialisation.
-     * So this one call covers both.
+     * @throws IllegalArgumentException when {@code box} is degenerate
      */
     public static LittleTile makeTile(Block block, int meta, int rgb, LittleTileBox box, LittleTileCutoutInfo cutout) {
         if (!box.isValidBox()) {
@@ -204,9 +176,7 @@ public class TileBuilder {
         }
 
         LittleTile tile;
-        if (rgb == ModelFile.UNCOLORED || rgb == ColorUtils.WHITE) {
-            // ColorUtils.WHITE is a sentinel that strips the tint, so it is not worth a
-            // coloured tile: emit a plain one and save the colour tag.
+        if (isUntinted(rgb)) {
             tile = new LittleTileBlock(block, meta);
         } else {
             Vec3 color = Vec3.createVectorHelper((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
@@ -219,122 +189,63 @@ public class TileBuilder {
         return tile;
     }
 
-    public static ArrayList<LittleTile> tilesFor(BlockCell cell, Block block, int meta, ModelFile model) {
-        ArrayList<LittleTile> tiles = new ArrayList<LittleTile>(cell.boxes.size());
-        for (int[] b : cell.boxes) {
-            LittleTileBox box = new LittleTileBox(b[0], b[1], b[2], b[3], b[4], b[5]);
-            tiles.add(makeTile(block, meta, b[6], box, cutoutFor(model, b[7], cell.x, cell.y, cell.z, b)));
-        }
-        return tiles;
+    private static boolean isUntinted(int rgb) {
+        // LittleTileBlockColored.setColor() removes the tint for ColorUtils.WHITE
+        return rgb == ModelFile.UNCOLORED || rgb == ColorUtils.WHITE;
     }
 
     /**
-     * The cutout for one block-local fragment, or null when the box is a plain cube.
+     * Build the cutout of a fragment, or return null when the box of the fragment is a plain cube.
      *
-     * {@code pos} is the shape's minimum corner expressed relative to this fragment's own
-     * minimum corner, which is what
-     * {@code LittleTilePlacementPlan.getCutoutInfoCurrent} computes when LittleTiles splits a
-     * multi-block shape itself:
+     * {@code LittleTilePlacementPlan.getCutoutInfoCurrent()} of LittleTiles computes {@code pos} the same way when
+     * LittleTiles splits a blueprint:
      *
      * <pre>
      * pos += (origin - blockPos) * 16 + shapeBoxMin - fragmentBoxMin
      * </pre>
      *
-     * reducing, once the placement origin cancels, to {@code shapeOrigin - absoluteFragmentMin}.
-     * Every fragment after the first therefore has a negative {@code pos} on the run axis --
-     * that is the shape starting before this block does, not an error.
+     * The placement origin cancels, and {@code pos} is {@code shapeOrigin - absoluteFragmentMin}.
      */
-    public static LittleTileCutoutInfo cutoutFor(ModelFile model, int shapeOffset, int blockX, int blockY, int blockZ,
-        int[] local) {
-        if (shapeOffset < 0) return null;
+    public static LittleTileCutoutInfo buildCutout(ModelFile model, Fragment fragment, int blockX, int blockY,
+        int blockZ) {
+        int shapeOffset = fragment.shapeOffset();
+        if (shapeOffset == ModelFile.NO_SHAPE) return null;
 
         int[] shapes = model.shapes;
-        Vector3i size = new Vector3i(shapes[shapeOffset + 5], shapes[shapeOffset + 6], shapes[shapeOffset + 7]);
-        Vector3i pos = new Vector3i(
-            shapes[shapeOffset + 2] - (blockX * GRID + local[0]),
-            shapes[shapeOffset + 3] - (blockY * GRID + local[1]),
-            shapes[shapeOffset + 4] - (blockZ * GRID + local[2]));
-
-        int[] rotation = new int[9];
-        System.arraycopy(shapes, shapeOffset + 8, rotation, 0, 9);
-
-        return ShapeCatalog.cutout(shapes[shapeOffset + 1], Orientation.idFor(rotation), size, pos);
+        int size = shapeOffset + ModelFile.SHAPE_SIZE;
+        int origin = shapeOffset + ModelFile.SHAPE_ORIGIN;
+        LittleTileBox box = fragment.box();
+        return ShapeCatalog.makeCutout(
+            shapes[shapeOffset + ModelFile.SHAPE_ID],
+            Orientation.idFor(ModelFile.shapeRotation(shapes, shapeOffset)),
+            new Vector3i(shapes[size], shapes[size + 1], shapes[size + 2]),
+            new Vector3i(
+                shapes[origin] - (blockX * GRID + box.minX),
+                shapes[origin + 1] - (blockY * GRID + box.minY),
+                shapes[origin + 2] - (blockZ * GRID + box.minZ)));
     }
 
     // ================ Blueprint items ================
 
-    /** One blueprint piece: a placeable {@code littletiles:multiTiles} stack. */
-    public static class Piece {
-
-        public final int blockX, blockY, blockZ;
-        public final ItemStack stack;
-        public final int tiles;
-        public final int bytes;
-
-        Piece(int blockX, int blockY, int blockZ, ItemStack stack, int tiles, int bytes) {
-            this.blockX = blockX;
-            this.blockY = blockY;
-            this.blockZ = blockZ;
-            this.stack = stack;
-            this.tiles = tiles;
-            this.bytes = bytes;
-        }
-    }
-
-    /** A half-open block-space region of the model, used while subdividing pieces. */
-    private static class Region {
-
-        final int x0, y0, z0, x1, y1, z1;
-
-        Region(int x0, int y0, int z0, int x1, int y1, int z1) {
-            this.x0 = x0;
-            this.y0 = y0;
-            this.z0 = z0;
-            this.x1 = x1;
-            this.y1 = y1;
-            this.z1 = z1;
-        }
-
-        int blocks(int axis) {
-            return axis == 0 ? x1 - x0 : axis == 1 ? y1 - y0 : z1 - z0;
-        }
-
-        boolean isSingleBlock() {
-            return blocks(0) == 1 && blocks(1) == 1 && blocks(2) == 1;
-        }
-    }
-
     /**
      * Chop the model into blueprint pieces of at most {@code pieceBlocks} cubed.
      *
-     * Boxes are clipped to piece bounds and re-expressed relative to the piece origin, so
-     * every coordinate stays inside {@link #MAX_PIECE_UNITS}.
+     * Pieces sort by (blockY, blockX, blockZ).
      *
-     * @throws IllegalArgumentException when {@code pieceBlocks} blocks are wider than {@link #MAX_PIECE_UNITS}
-     * @throws IllegalStateException    when LittleTiles doesn't register {@code multiTiles}
-     * @throws IllegalStateException    when one block is over the tile limit or the byte limit of one blueprint
+     * @throws IllegalStateException when LittleTiles doesn't register {@code multiTiles}
+     * @throws IllegalStateException when one block is over the tile limit or the byte limit of one blueprint
      */
-    public static List<Piece> blueprintPieces(ModelFile model, int pieceBlocks) {
-        if (pieceBlocks * GRID > MAX_PIECE_UNITS) {
-            throw new IllegalArgumentException(
-                "piece size " + pieceBlocks
-                    + " blocks exceeds the "
-                    + (MAX_PIECE_UNITS / GRID)
-                    + "-block limit imposed by PlacementHelper's byte truncation");
-        }
-
+    public static List<Piece> splitIntoBlueprintPieces(ModelFile model, int pieceBlocks) {
         Block block = resolveBlock(model);
         Item multiTiles = GameRegistry.findItem("littletiles", "multiTiles");
         if (multiTiles == null) {
             throw new IllegalStateException("littletiles:multiTiles is not registered");
         }
 
-        int blocksX = ceilDiv(model.sizeX, GRID);
-        int blocksY = ceilDiv(model.sizeY, GRID);
-        int blocksZ = ceilDiv(model.sizeZ, GRID);
+        int blocksX = blocksAcross(model.sizeX);
+        int blocksY = blocksAcross(model.sizeY);
+        int blocksZ = blocksAcross(model.sizeZ);
 
-        // Seed the queue with a regular grid, then subdivide anything over budget. Splits
-        // stay on block boundaries so every piece is still placed at a whole-block offset.
         List<Region> queue = new ArrayList<Region>();
         for (int x = 0; x < blocksX; x += pieceBlocks) {
             for (int y = 0; y < blocksY; y += pieceBlocks) {
@@ -353,23 +264,17 @@ public class TileBuilder {
 
         List<Piece> out = new ArrayList<Piece>();
         while (!queue.isEmpty()) {
-            Region region = tighten(model, queue.remove(queue.size() - 1));
+            Region region = shrinkToContent(model, queue.remove(queue.size() - 1));
             if (region == null) continue;
 
-            List<int[]> boxes = clipBoxes(model, region);
-            if (boxes.isEmpty()) continue;
+            List<Fragment> fragments = clipBoxes(model, region);
+            if (fragments.isEmpty()) continue;
 
-            NBTTagCompound tag = blueprintTag(
-                boxes,
-                block,
-                model.meta,
-                model,
-                region.x0 * GRID,
-                region.y0 * GRID,
-                region.z0 * GRID);
-            int bytes = compressedSize(tag);
+            NBTTagCompound tag = writeBlueprintTag(fragments, block, model, region);
+            int bytes = measureCompressedSize(tag);
 
-            if (bytes > MAX_PIECE_BYTES || boxes.size() > LittleTilesConfig.maxRecipeTiles) {
+            boolean isOverPieceLimit = bytes > MAX_PIECE_BYTES || fragments.size() > LittleTilesConfig.maxRecipeTiles;
+            if (isOverPieceLimit) {
                 if (region.isSingleBlock()) {
                     throw new IllegalStateException(
                         String.format(
@@ -379,7 +284,7 @@ public class TileBuilder {
                             region.x0,
                             region.y0,
                             region.z0,
-                            boxes.size(),
+                            fragments.size(),
                             bytes,
                             LittleTilesConfig.maxRecipeTiles,
                             MAX_PIECE_BYTES));
@@ -390,53 +295,46 @@ public class TileBuilder {
 
             ItemStack stack = new ItemStack(multiTiles);
             stack.setTagCompound(tag);
+            // PlacementHelper.getPreviewTiles() of LittleTiles moves the minimum corner of the tiles to the placement
+            // position, so the coordinates in the name are the block where the player places the piece
             stack.setStackDisplayName(String.format("%s %02d,%02d,%02d", model.name, region.x0, region.y0, region.z0));
-            out.add(new Piece(region.x0, region.y0, region.z0, stack, boxes.size(), bytes));
+            out.add(new Piece(region.x0, region.y0, region.z0, stack, bytes));
         }
 
-        // Placement order: bottom-up, then front-to-back, so the user builds upwards.
-        Collections.sort(out, new Comparator<Piece>() {
-
-            @Override
-            public int compare(Piece a, Piece b) {
-                if (a.blockY != b.blockY) return a.blockY - b.blockY;
-                if (a.blockX != b.blockX) return a.blockX - b.blockX;
-                return a.blockZ - b.blockZ;
-            }
-        });
+        out.sort(
+            Comparator.comparingInt(Piece::blockY)
+                .thenComparingInt(Piece::blockX)
+                .thenComparingInt(Piece::blockZ));
         return out;
     }
 
-    /**
-     * Shrink a region to the block-aligned bounding box of the content inside it.
-     * Returns null when the region is empty.
-     *
-     * This is not just an optimisation. ItemRecipe.getSize and
-     * PlacementHelper.getInternalOffset seed their minima with LittleTile.maxPos (16)
-     * rather than a large sentinel, so a piece whose content never reaches below unit 16
-     * on some axis gets its minimum clamped to 16 and its size and placement offset come
-     * out wrong. Tightening guarantees every axis has content in its first block, i.e. a
-     * local minimum in 0..15, which keeps those two methods honest.
-     */
-    private static Region tighten(ModelFile model, Region region) {
-        int lowX = region.x0 * GRID, lowY = region.y0 * GRID, lowZ = region.z0 * GRID;
-        int highX = region.x1 * GRID, highY = region.y1 * GRID, highZ = region.z1 * GRID;
+    public static Block resolveBlock(ModelFile model) {
+        Block block = Block.getBlockFromName(model.baseBlockName);
+        if (isMissingOrAir(block)) {
+            // LittleTiles loads a tile of an unknown or air block as a missing-block placeholder
+            throw new IllegalArgumentException("unknown or air base block: " + model.baseBlockName);
+        }
+        return block;
+    }
 
+    /**
+     * Shrink {@code region} to the block-aligned bounds of the parts of the boxes inside {@code region}, or return null
+     * when {@code region} doesn't have a box.
+     */
+    private static Region shrinkToContent(ModelFile model, Region region) {
         int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE;
         int maxX = Integer.MIN_VALUE, maxY = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
 
-        for (int i = 0; i < model.boxes.length; i += ModelFile.STRIDE) {
-            int x0 = Math.max(model.boxes[i], lowX), x1 = Math.min(model.boxes[i + 3], highX);
-            int y0 = Math.max(model.boxes[i + 1], lowY), y1 = Math.min(model.boxes[i + 4], highY);
-            int z0 = Math.max(model.boxes[i + 2], lowZ), z1 = Math.min(model.boxes[i + 5], highZ);
-            if (x0 >= x1 || y0 >= y1 || z0 >= z1) continue;
+        for (int i = 0; i < model.boxes.length; i += ModelFile.BOX_STRIDE) {
+            LittleTileBox clipped = clipToRegion(model, i, region);
+            if (!clipped.isValidBox()) continue;
 
-            minX = Math.min(minX, x0);
-            minY = Math.min(minY, y0);
-            minZ = Math.min(minZ, z0);
-            maxX = Math.max(maxX, x1);
-            maxY = Math.max(maxY, y1);
-            maxZ = Math.max(maxZ, z1);
+            minX = Math.min(minX, clipped.minX);
+            minY = Math.min(minY, clipped.minY);
+            minZ = Math.min(minZ, clipped.minZ);
+            maxX = Math.max(maxX, clipped.maxX);
+            maxY = Math.max(maxY, clipped.maxY);
+            maxZ = Math.max(maxZ, clipped.maxZ);
         }
         if (minX == Integer.MAX_VALUE) return null;
 
@@ -449,7 +347,6 @@ public class TileBuilder {
             Math.floorDiv(maxZ - 1, GRID) + 1);
     }
 
-    /** Split a region in two along its longest axis, on a block boundary. */
     private static List<Region> halve(Region region) {
         int axis = 0;
         for (int candidate = 1; candidate < 3; candidate++) {
@@ -471,88 +368,119 @@ public class TileBuilder {
         return halves;
     }
 
-    /** Boxes overlapping {@code region}, clipped to it and made relative to its origin. */
-    private static List<int[]> clipBoxes(ModelFile model, Region region) {
+    /**
+     * Return the parts of the boxes inside {@code region}. The coordinates are relative to the minimum corner of the
+     * region.
+     */
+    private static List<Fragment> clipBoxes(ModelFile model, Region region) {
         int lowX = region.x0 * GRID, lowY = region.y0 * GRID, lowZ = region.z0 * GRID;
-        int highX = region.x1 * GRID, highY = region.y1 * GRID, highZ = region.z1 * GRID;
 
-        List<int[]> out = new ArrayList<int[]>();
-        for (int i = 0; i < model.boxes.length; i += ModelFile.STRIDE) {
-            int minX = Math.max(model.boxes[i], lowX), maxX = Math.min(model.boxes[i + 3], highX);
-            int minY = Math.max(model.boxes[i + 1], lowY), maxY = Math.min(model.boxes[i + 4], highY);
-            int minZ = Math.max(model.boxes[i + 2], lowZ), maxZ = Math.min(model.boxes[i + 5], highZ);
-            if (minX >= maxX || minY >= maxY || minZ >= maxZ) continue;
+        List<Fragment> out = new ArrayList<>();
+        for (int i = 0; i < model.boxes.length; i += ModelFile.BOX_STRIDE) {
+            LittleTileBox clipped = clipToRegion(model, i, region);
+            if (!clipped.isValidBox()) continue;
 
+            clipped.set(
+                clipped.minX - lowX,
+                clipped.minY - lowY,
+                clipped.minZ - lowZ,
+                clipped.maxX - lowX,
+                clipped.maxY - lowY,
+                clipped.maxZ - lowZ);
             out.add(
-                new int[] { minX - lowX, minY - lowY, minZ - lowZ, maxX - lowX, maxY - lowY, maxZ - lowZ,
-                    model.boxes[i + 6], model.shapeOf(i / ModelFile.STRIDE) });
+                new Fragment(
+                    clipped,
+                    model.boxes[i + ModelFile.BOX_RGB],
+                    model.shapeOffsetOf(i / ModelFile.BOX_STRIDE)));
         }
         return out;
     }
 
+    private static LittleTileBox clipToRegion(ModelFile model, int boxOffset, Region region) {
+        int[] boxes = model.boxes;
+        return new LittleTileBox(
+            Math.max(boxes[boxOffset], region.x0 * GRID),
+            Math.max(boxes[boxOffset + 1], region.y0 * GRID),
+            Math.max(boxes[boxOffset + 2], region.z0 * GRID),
+            Math.min(boxes[boxOffset + 3], region.x1 * GRID),
+            Math.min(boxes[boxOffset + 4], region.y1 * GRID),
+            Math.min(boxes[boxOffset + 5], region.z1 * GRID));
+    }
+
     /**
-     * Size of the stack NBT as the network sees it.
+     * Return the size of the gzip-compressed stack NBT.
      *
-     * ByteBufUtils.writeItemStack goes through PacketBuffer.writeNBTTagCompoundToBuffer,
-     * which gzips, so measuring compressed is what matches the 32k packet check.
+     * {@code ByteBufUtils.writeItemStack()} writes the stack NBT through {@code PacketBuffer}, and {@code PacketBuffer}
+     * gzips the NBT.
+     *
+     * @throws UncheckedIOException when gzip compression fails
      */
-    private static int compressedSize(NBTTagCompound tag) {
+    private static int measureCompressedSize(NBTTagCompound tag) {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         try {
             CompressedStreamTools.writeCompressed(tag, out);
         } catch (IOException e) {
-            throw new RuntimeException("could not measure blueprint size", e);
+            throw new UncheckedIOException("could not measure blueprint size", e);
         }
         return out.size();
     }
 
-    private static int ceilDiv(int value, int divisor) {
-        return (value + divisor - 1) / divisor;
+    static int blocksAcross(int units) {
+        return (units + GRID - 1) / GRID;
     }
 
     /**
      * Serialise the {@code ItemRecipe} stack layout.
      *
-     * Each entry carries the box twice: once unindexed as {@code bBox*} for the preview
-     * that drives placement, and once via saveTile as {@code bBox0*} for the tile that
-     * actually gets created. Both are load-bearing. Root x/y/z must stay absent, or
-     * ItemRecipe treats the stack as a half-finished selection instead of a blueprint.
+     * The root tag doesn't have an {@code x} key. {@code ItemRecipe} takes a stack with {@code x} for an empty recipe.
+     * A player selects an area with an empty recipe.
      *
-     * A cutout's {@code pos} is computed differently here than on the place path, and the
-     * difference matters. LittleTiles does its *own* per-block split when the blueprint is
-     * placed, running {@code getCutoutInfoCurrent} over each fragment, so what the item must
-     * carry is the **unsplit** offset relative to the clipped box. Pre-splitting it here as
-     * well would apply the same shift twice and slide every wedge off its block.
+     * {@code LittleTilePlacementPlan} of LittleTiles splits a blueprint at block boundaries, and
+     * {@code getCutoutInfoCurrent()} shifts the cutout of each fragment. The cutout in the item has the offset from the
+     * clipped box before the split. If this method split the cutout too, {@code getCutoutInfoCurrent()} would shift the
+     * cutout a second time, and each wedge would be outside the block of the wedge.
      */
-    private static NBTTagCompound blueprintTag(List<int[]> boxes, Block block, int meta, ModelFile model, int lowX,
-        int lowY, int lowZ) {
+    private static NBTTagCompound writeBlueprintTag(List<Fragment> fragments, Block block, ModelFile model,
+        Region region) {
         NBTTagCompound tag = new NBTTagCompound();
-        tag.setInteger("tiles", boxes.size());
+        tag.setInteger("tiles", fragments.size());
 
-        for (int i = 0; i < boxes.size(); i++) {
-            int[] b = boxes.get(i);
-            LittleTileBox box = new LittleTileBox(b[0], b[1], b[2], b[3], b[4], b[5]);
-
-            LittleTileCutoutInfo cutout = null;
-            if (b[7] >= 0) {
-                int[] shapes = model.shapes;
-                int s = b[7];
-                cutout = ShapeCatalog.cutout(
-                    shapes[s + 1],
-                    Orientation.idFor(java.util.Arrays.copyOfRange(shapes, s + 8, s + 17)),
-                    new Vector3i(shapes[s + 5], shapes[s + 6], shapes[s + 7]),
-                    new Vector3i(
-                        shapes[s + 2] - lowX - b[0],
-                        shapes[s + 3] - lowY - b[1],
-                        shapes[s + 4] - lowZ - b[2]));
-            }
+        for (int i = 0; i < fragments.size(); i++) {
+            Fragment fragment = fragments.get(i);
+            LittleTileCutoutInfo cutout = buildCutout(model, fragment, region.x0, region.y0, region.z0);
 
             NBTTagCompound entry = new NBTTagCompound();
-            box.writeToNBT("bBox", entry);
-            makeTile(block, meta, b[6], box, cutout).saveTile(entry);
+            makeTile(block, model.meta, fragment.rgb(), fragment.box(), cutout).saveTile(entry);
 
             tag.setTag("tile" + i, entry);
         }
         return tag;
+    }
+
+    /**
+     * Each fragment is the part of a model box inside one block cell or one blueprint piece.
+     *
+     * {@code shapeOffset} is an offset into {@link ModelFile#shapes}, or {@link ModelFile#NO_SHAPE} for a plain cube.
+     */
+    @Desugar
+    public record Fragment(LittleTileBox box, int rgb, int shapeOffset) {}
+
+    @Desugar
+    public record PaletteEntry(Block block, int meta) {}
+
+    @Desugar
+    public record Piece(int blockX, int blockY, int blockZ, ItemStack stack, int bytes) {}
+
+    /** Bounds in blocks. {@code x1}, {@code y1}, and {@code z1} are exclusive. */
+    @Desugar
+    private record Region(int x0, int y0, int z0, int x1, int y1, int z1) {
+
+        int blocks(int axis) {
+            return axis == 0 ? x1 - x0 : axis == 1 ? y1 - y0 : z1 - z0;
+        }
+
+        boolean isSingleBlock() {
+            return blocks(0) == 1 && blocks(1) == 1 && blocks(2) == 1;
+        }
     }
 }

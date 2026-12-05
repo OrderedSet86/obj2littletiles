@@ -1,129 +1,140 @@
 package com.orderedset.obj2lt;
 
-import java.io.File;
-import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 import net.minecraft.nbt.CompressedStreamTools;
 import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.nbt.NBTTagList;
+import net.minecraftforge.common.util.Constants;
+
+import com.creativemd.littletiles.common.utils.small.LittleTileBox;
 
 /**
- * A .ltmodel file as produced by the Python converter: a flat list of coloured boxes in
- * LittleTiles units (1/16 block), plus the block to tint. See docs/FORMAT.md.
+ * {@code ModelFile} reads a .ltmodel file of the Python converter. The format is in docs/FORMAT.md.
  *
- * A v2 file may also carry a whole-block layer -- a palette of registry names and a list
- * of block cells indexing into it. Those are placed as ordinary blocks, which is both far
- * cheaper than tiles and what a model voxelized at one block per cell wants anyway.
- *
- * A v3 file may also carry a shape layer: a box named by a shape record is carved into a slope
- * rather than left a full cube. The shape's own extent is carried separately from the box,
- * because one logical ramp spans many blocks while costing a tile only in the cells its surface
- * actually crosses.
+ * A file has a list of boxes in LittleTiles units of 1/16 block, and the name of the block to tint. A v2 file can also
+ * have a palette of registry names and a list of block cells. A v3 file can also have a list of shape records, and the
+ * box of each shape record is a slope. A shape record has an origin and a size apart from the box, because one ramp
+ * spans many blocks, and the converter writes a box only in the cells that the surface of the ramp crosses.
  */
 public class ModelFile {
 
     public static final String EXTENSION = ".ltmodel";
     public static final int VERSION = 3;
 
-    /** Stride of the flat box array: minX, minY, minZ, maxX, maxY, maxZ, rgb. */
-    public static final int STRIDE = 7;
+    /** Each box is minX, minY, minZ, maxX, maxY, maxZ, and rgb. */
+    public static final int BOX_STRIDE = 7;
+    public static final int BOX_RGB = 6;
 
-    /** Stride of the flat block array: x, y, z, paletteIndex -- in BLOCK units. */
+    /** Each block cell is x, y, and z in blocks, and paletteIndex. */
     public static final int BLOCK_STRIDE = 4;
+    public static final int BLOCK_PALETTE_INDEX = 3;
 
     /**
-     * Stride of the flat shape array:
-     * boxIndex, shapeId, originX, originY, originZ, sizeX, sizeY, sizeZ, then a row-major 3x3
-     * rotation. See docs/FORMAT.md.
+     * Each shape record is boxIndex, shapeId, originX, originY, originZ, sizeX, sizeY, and sizeZ, then a row-major 3x3
+     * rotation.
      */
     public static final int SHAPE_STRIDE = 17;
+    public static final int SHAPE_ID = 1;
+    public static final int SHAPE_ORIGIN = 2;
+    public static final int SHAPE_SIZE = 5;
+    public static final int SHAPE_ROTATION = 8;
+    public static final int NO_SHAPE = -1;
 
-    /** rgb sentinel meaning "plain untinted tile". */
+    /** The rgb of a tile without a tint. */
     public static final int UNCOLORED = -1;
 
     public final String name;
-    public final String block;
+    public final String baseBlockName;
     public final int meta;
     public final int[] boxes;
-    /** Registry names with metadata, "minecraft:wool:14". Empty for a v1 file. */
+    /** Registry names with metadata, such as {@code minecraft:wool:14}. A v1 file has an empty palette. */
     public final String[] palette;
-    /** x, y, z, paletteIndex per entry, in block units. Empty for a v1 file. */
-    public final int[] blocks;
-    /** Shape records, SHAPE_STRIDE ints each. Empty unless the model has slopes. */
+    /** A v1 file doesn't have block cells. */
+    public final int[] blockCells;
+    /** Records of {@link #SHAPE_STRIDE} ints. A model without slopes doesn't have shape records. */
     public final int[] shapes;
-    /** Box index -> offset into {@link #shapes}, or -1. Built once so lookup is O(1). */
-    private final int[] boxToShape;
+    private final int[] shapeOffsetByBox;
     public final int sizeX, sizeY, sizeZ;
 
-    private ModelFile(String name, String block, int meta, int[] boxes, String[] palette, int[] blocks, int[] shapes,
-        int sizeX, int sizeY, int sizeZ) {
+    private ModelFile(String name, String baseBlockName, int meta, int[] boxes, String[] palette, int[] blockCells,
+        int[] shapes, int sizeX, int sizeY, int sizeZ) {
         this.name = name;
-        this.block = block;
+        this.baseBlockName = baseBlockName;
         this.meta = meta;
         this.boxes = boxes;
         this.palette = palette;
-        this.blocks = blocks;
+        this.blockCells = blockCells;
         this.shapes = shapes;
         this.sizeX = sizeX;
         this.sizeY = sizeY;
         this.sizeZ = sizeZ;
 
-        this.boxToShape = new int[boxes.length / STRIDE];
-        java.util.Arrays.fill(this.boxToShape, -1);
-        for (int i = 0; i < shapes.length; i += SHAPE_STRIDE) this.boxToShape[shapes[i]] = i;
+        this.shapeOffsetByBox = new int[boxes.length / BOX_STRIDE];
+        Arrays.fill(this.shapeOffsetByBox, NO_SHAPE);
+        for (int i = 0; i < shapes.length; i += SHAPE_STRIDE) this.shapeOffsetByBox[shapes[i]] = i;
     }
 
-    public int count() {
-        return boxes.length / STRIDE;
+    public int boxCount() {
+        return boxes.length / BOX_STRIDE;
     }
 
     public int blockCount() {
-        return blocks.length / BLOCK_STRIDE;
+        return blockCells.length / BLOCK_STRIDE;
     }
 
     public int shapeCount() {
         return shapes.length / SHAPE_STRIDE;
     }
 
-    /** Offset into {@link #shapes} for the given box, or -1 when that box is a plain cube. */
-    public int shapeOf(int boxIndex) {
-        return boxToShape[boxIndex];
+    public int shapeOffsetOf(int boxIndex) {
+        return shapeOffsetByBox[boxIndex];
     }
 
-    /** A copy of this model turned by whole quarter turns. */
+    public LittleTileBox getBox(int boxOffset) {
+        return new LittleTileBox(
+            boxes[boxOffset],
+            boxes[boxOffset + 1],
+            boxes[boxOffset + 2],
+            boxes[boxOffset + 3],
+            boxes[boxOffset + 4],
+            boxes[boxOffset + 5]);
+    }
+
     public ModelFile rotated(Rotation rotation) {
         if (rotation.isIdentity()) return this;
 
-        int[] size = rotation.applyToSize(sizeX, sizeY, sizeZ);
+        int[] extent = { sizeX, sizeY, sizeZ };
+        int[] blockExtent = { TileBuilder.blocksAcross(sizeX), TileBuilder.blocksAcross(sizeY),
+            TileBuilder.blocksAcross(sizeZ) };
+        int[] turnedExtent = rotation.applyToSize(extent);
         return new ModelFile(
             name,
-            block,
+            baseBlockName,
             meta,
-            rotation.apply(boxes, sizeX, sizeY, sizeZ),
+            rotation.applyToBoxes(boxes, extent),
             palette,
-            rotation.applyToBlocks(blocks, blocksAcross(sizeX), blocksAcross(sizeY), blocksAcross(sizeZ)),
-            rotation.applyToShapes(shapes, sizeX, sizeY, sizeZ),
-            size[0],
-            size[1],
-            size[2]);
+            rotation.applyToBlocks(blockCells, blockExtent),
+            rotation.applyToShapes(shapes, extent),
+            turnedExtent[0],
+            turnedExtent[1],
+            turnedExtent[2]);
     }
 
-    /** Model extent in whole blocks, rounded up: a box may stop part-way through one. */
-    private static int blocksAcross(int units) {
-        return (units + TileBuilder.GRID - 1) / TileBuilder.GRID;
-    }
-
-    public static List<String> list() {
-        List<String> names = new ArrayList<String>();
-        File[] files = Obj2LT.modelDir.listFiles();
-        if (files == null) return names;
-        for (File file : files) {
-            String fileName = file.getName();
-            if (file.isFile() && fileName.endsWith(EXTENSION)) {
+    public static List<String> listNames() throws IOException {
+        List<String> names = new ArrayList<>();
+        try (DirectoryStream<Path> files = Files.newDirectoryStream(Obj2LT.modelDir, "*" + EXTENSION)) {
+            for (Path file : files) {
+                if (!Files.isRegularFile(file)) continue;
+                String fileName = file.getFileName()
+                    .toString();
                 names.add(fileName.substring(0, fileName.length() - EXTENSION.length()));
             }
         }
@@ -131,82 +142,64 @@ public class ModelFile {
     }
 
     public static ModelFile read(String name) throws IOException {
-        // Reject path separators so a command argument can't escape the config directory.
-        if (name.contains("/") || name.contains("\\") || name.contains("..")) {
-            throw new IOException("invalid model name: " + name);
+        final NBTTagCompound root;
+        try (InputStream stream = Files.newInputStream(Obj2LT.findModelDirFile(name, EXTENSION, "model"))) {
+            root = CompressedStreamTools.readCompressed(stream);
         }
 
-        File file = new File(Obj2LT.modelDir, name.endsWith(EXTENSION) ? name : name + EXTENSION);
-        if (!file.isFile()) {
-            throw new IOException("no such model: " + file.getName());
-        }
-
-        NBTTagCompound nbt;
-        InputStream stream = new FileInputStream(file);
-        try {
-            nbt = CompressedStreamTools.readCompressed(stream);
-        } finally {
-            stream.close();
-        }
-
-        int version = nbt.getInteger("version");
+        int version = root.getInteger("version");
         if (version < 1 || version > VERSION) {
             throw new IOException("unsupported .ltmodel version " + version + ", expected 1 to " + VERSION);
         }
 
-        int[] boxes = nbt.getIntArray("boxes");
-        if (boxes.length % STRIDE != 0) {
-            throw new IOException("box array length " + boxes.length + " is not a multiple of " + STRIDE);
+        int[] boxes = root.getIntArray("boxes");
+        if (boxes.length % BOX_STRIDE != 0) {
+            throw new IOException("box array length " + boxes.length + " is not a multiple of " + BOX_STRIDE);
         }
 
-        int[] blocks = nbt.getIntArray("blocks");
-        if (blocks.length % BLOCK_STRIDE != 0) {
-            throw new IOException("block array length " + blocks.length + " is not a multiple of " + BLOCK_STRIDE);
+        int[] blockCells = root.getIntArray("blocks");
+        if (blockCells.length % BLOCK_STRIDE != 0) {
+            throw new IOException("block array length " + blockCells.length + " is not a multiple of " + BLOCK_STRIDE);
         }
-        if (boxes.length == 0 && blocks.length == 0) {
+        if (boxes.length == 0 && blockCells.length == 0) {
             throw new IOException("model has neither tiles nor blocks");
         }
 
-        NBTTagList paletteTag = nbt.getTagList("palette", 8); // 8 = TAG_String
+        NBTTagList paletteTag = root.getTagList("palette", Constants.NBT.TAG_STRING);
         String[] palette = new String[paletteTag.tagCount()];
         for (int i = 0; i < palette.length; i++) palette[i] = paletteTag.getStringTagAt(i);
-        for (int i = 3; i < blocks.length; i += BLOCK_STRIDE) {
-            if (blocks[i] < 0 || blocks[i] >= palette.length) {
-                throw new IOException("block references palette index " + blocks[i] + " of " + palette.length);
+        for (int i = BLOCK_PALETTE_INDEX; i < blockCells.length; i += BLOCK_STRIDE) {
+            if (blockCells[i] < 0 || blockCells[i] >= palette.length) {
+                throw new IOException("block references palette index " + blockCells[i] + " of " + palette.length);
             }
         }
 
-        int[] shapes = nbt.getIntArray("shapes");
+        int[] shapes = root.getIntArray("shapes");
         validateShapes(shapes, boxes);
 
         return new ModelFile(
-            nbt.getString("name"),
-            nbt.getString("block"),
-            nbt.getInteger("meta"),
+            root.getString("name"),
+            root.getString("block"),
+            root.getInteger("meta"),
             boxes,
             palette,
-            blocks,
+            blockCells,
             shapes,
-            nbt.getInteger("sizeX"),
-            nbt.getInteger("sizeY"),
-            nbt.getInteger("sizeZ"));
+            root.getInteger("sizeX"),
+            root.getInteger("sizeY"),
+            root.getInteger("sizeZ"));
     }
 
     /**
-     * Reject a malformed shape layer outright rather than placing part of it.
-     *
-     * Every one of these failures would otherwise be silent and visual: a slope facing the
-     * wrong way, a wedge smaller than the box it is selected by, a corner shape quietly
-     * dropped because this LittleTiles build predates it. None of them throws on its own, and
-     * none is obvious in a 250k-tile build, so they are all fatal here where the message can
-     * name the offending record.
+     * A slope turned the wrong way and a wedge smaller than the box of the shape record are placed without an error.
+     * Each message here has the number of the record.
      */
     private static void validateShapes(int[] shapes, int[] boxes) throws IOException {
         if (shapes.length % SHAPE_STRIDE != 0) {
             throw new IOException("shape array length " + shapes.length + " is not a multiple of " + SHAPE_STRIDE);
         }
 
-        int boxCount = boxes.length / STRIDE;
+        int boxCount = boxes.length / BOX_STRIDE;
         boolean[] claimed = new boolean[boxCount];
 
         for (int i = 0; i < shapes.length; i += SHAPE_STRIDE) {
@@ -220,37 +213,29 @@ public class ModelFile {
             }
             claimed[boxIndex] = true;
 
-            int shapeId = shapes[i + 1];
-            if (!ShapeCatalog.supported(shapeId)) {
-                throw new IOException(
-                    "shape " + record
-                        + " needs "
-                        + ShapeCatalog.name(shapeId)
-                        + ", which this LittleTiles build does not have");
+            int shapeId = shapes[i + SHAPE_ID];
+            if (!ShapeCatalog.isKnown(shapeId)) {
+                throw new IOException("shape " + record + " has unknown " + ShapeCatalog.name(shapeId));
             }
 
-            int[] rotation = new int[9];
-            System.arraycopy(shapes, i + 8, rotation, 0, 9);
+            int[] rotation = shapeRotation(shapes, i);
             if (!Orientation.isProperRotation(rotation)) {
                 throw new IOException(
                     "shape " + record
-                        + " has a rotation that is not one of the 24 cube orientations"
+                        + " has a rotation matrix that is not a proper rotation"
                         + " (determinant "
                         + Orientation.determinant(rotation)
                         + ")");
             }
-            if (Orientation.idFor(rotation) < 0) {
-                throw new IOException("shape " + record + " has an unrecognised rotation");
-            }
 
             for (int axis = 0; axis < 3; axis++) {
-                int origin = shapes[i + 2 + axis], extent = shapes[i + 5 + axis];
+                int origin = shapes[i + SHAPE_ORIGIN + axis], extent = shapes[i + SHAPE_SIZE + axis];
                 if (extent <= 0) {
                     throw new IOException("shape " + record + " has extent " + extent + " on axis " + axis);
                 }
-                // The box only clips the shape, so a box reaching outside the shape's extent
-                // renders a smaller wedge than the collision and selection box it came with.
-                int boxMin = boxes[boxIndex * STRIDE + axis], boxMax = boxes[boxIndex * STRIDE + 3 + axis];
+                // The shape is clipped to the box. LittleTiles renders a box that reaches past the extent of the shape
+                // as a wedge smaller than the collision and selection box of the tile.
+                int boxMin = boxes[boxIndex * BOX_STRIDE + axis], boxMax = boxes[boxIndex * BOX_STRIDE + 3 + axis];
                 if (boxMin < origin || boxMax > origin + extent) {
                     throw new IOException(
                         "shape " + record
@@ -268,5 +253,9 @@ public class ModelFile {
                 }
             }
         }
+    }
+
+    public static int[] shapeRotation(int[] shapes, int shapeOffset) {
+        return Arrays.copyOfRange(shapes, shapeOffset + SHAPE_ROTATION, shapeOffset + SHAPE_STRIDE);
     }
 }

@@ -34,32 +34,23 @@
  * For more details, see https://docs.gradle.org/8.0.1/userguide/java_library_plugin.html#sec:java_library_configurations_graph
  */
 dependencies {
-    // LittleTiles shadows CreativeCore into its own jar, so there is no separate dependency.
+    // LittleTiles shadows CreativeCore into the LittleTiles jar, so CreativeCore doesn't have a line here.
     //
-    // This used to be a hand-built jar off the chisel-mesh branch (PRs #141 and #148), vendored
-    // in `libs/` because it was on no Maven. That work is released now: 1.6.39 ships the same
-    // eight shape templates byte-for-byte, the same `LittleTileShapeMode` set, and the tint fix.
-    // -PltJar=/path/to/littletiles-x-dev.jar swaps in a locally built LittleTiles, which is how
-    // the framerate bench A/Bs two builds against one world. A dev jar is already deobfuscated,
-    // so it goes in as a plain file dependency. Without the property, the published one is used.
+    // -PltJar=/path/to/littletiles-dev.jar puts a locally built LittleTiles in place of the published jar. A dev jar is
+    // deobfuscated already, so the jar goes in as a plain file dependency without rfg.deobf().
     if (project.hasProperty("ltJar")) {
         devOnlyNonPublishable(files(project.property("ltJar")))
     } else {
         devOnlyNonPublishable("com.github.GTNewHorizons:LittleTiles:1.6.67:dev")
     }
 
-    // LittleTiles' own api() dependency; needed for its classes to resolve.
+    // ModularUI2 is an api dependency of LittleTiles. LittleTiles classes don't resolve without ModularUI2
     devOnlyNonPublishable("com.github.GTNewHorizons:ModularUI2:2.3.97-1.7.10:dev")
 
-    // The renderer this actually ships against. Present at runtime so runClient exercises
-    // LittleTiles' Angelica path rather than vanilla's, which is where tile-heavy models
-    // will succeed or fail in practice.
+    // LittleTiles draws through Angelica in GTNH, so runClient runs the Angelica render path of LittleTiles
     devOnlyNonPublishable("com.github.GTNewHorizons:Angelica:2.2.46:dev")
 
-    // Required, not optional, for tile-heavy models. Vanilla RegionFile.write stores a
-    // chunk's sector count in one byte and silently returns without writing when it would
-    // exceed 255, so any chunk over ~1 MiB compressed is dropped on save and comes back
-    // truncated. Hodgepodge's SPIGOT_EXTENDED_CHUNKS mixin lifts that; it is on by default
-    // in GTNH, and this makes the dev environment match.
+    // Vanilla RegionFile.write() returns without a write for a chunk of 256 sectors or more. 256 sectors are 1 MiB of
+    // compressed data, and a chunk of a tile-heavy model can reach that size. Hodgepodge patches RegionFile to lift the limit.
     devOnlyNonPublishable("com.github.GTNewHorizons:Hodgepodge:2.7.227:dev")
 }

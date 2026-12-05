@@ -1,159 +1,140 @@
-# Handoff — sloped tiles
+# Sloped tiles
 
-Read this before touching `converter/obj2lt/slopes.py`. It records what is verified, what the
-measurements actually were, and which mistakes cost the most time. `README.md` documents the
-feature for someone using it; this is for whoever changes it next.
+`obj2lt convert --slopes` replaces the staircase of a sloped surface with LittleTiles shaped
+tiles. A shaped tile is a box with a cutout. The cutout is a wedge or corner template. LittleTiles
+scales the template to an extent, and the extent can span many blocks. LittleTiles renders the part of the template inside the
+box. One ramp has the fitted pitch across a whole roof, and `_emit()` places one tile in each block on
+the surface. The pass is off by default. Stairs, cliffs, and most hips fall back to boxes (see
+**Known limits**), and each run prints the counts.
 
-**State:** roofs come out as real planes and verify clean in game. Stairs, cliffs and most
-hips still fall back to boxes, and the report says so on every run.
+`converter/obj2lt/slopes.py` fits the ramps and sets the shape of each tile. `shapes.py` and
+`orientations.py` model the LittleTiles templates and rotations. The mod places the tiles through
+`TileBuilder.java`, `ShapeCatalog.java`, and `Orientation.java`.
 
-The crossbeams and the see-through slits reported from in game are fixed, and neither was where
-it looked: both came from a ramp's extent stopping mid-block, not from the emitter. Fallback
-cells on the Wuling roof crop went 1070 to 523 and clipped cells 410 to 0, with 2.3% *fewer*
-tiles overall. `--slopes` is still off by default, and at `--pitch 2` it should stay off — see
-problem 0.
+## Invariants
 
----
+A change to the fitter or to the placement code has to keep these true.
 
-## Run it
+- **A tile's box lies inside the extent of the tile's shape.** `ModelFile` rejects a box
+  outside the extent when the mod reads the file. `_ramp_from_samples()` extends each ramp's
+  extent past the fitted surface by `PAD_REPEATS` whole pitch repeats at each end, and rounds the
+  ridge axis of the extent out to block boundaries. When a ramp end lies inside a block, the box of
+  each cell at that end is clipped or empty, and a line of staircase stays in the finished plane.
+- **Padding leaves the plane unchanged.** A pitch repeat adds the rise to the height of the extent and the
+  run to the length, so the ratio and the line stay the same. `Ramp.bounds` is the fitted
+  extent, and `_assign()` measures against `bounds`, so the padding doesn't widen the set of
+  voxels assigned to a ramp.
+- **The wedge reaches into each box.** When a box doesn't intersect the wedge, LittleTiles
+  builds an empty mesh, `renderCutout` returns `FAILED`, and LittleTiles renders the full box.
+  `_emit()` samples the box on a lattice of `SOLID_PROBE` points per axis. When each point is
+  outside the wedge, the cell stays with the box mesher. When the lattice is coarser, wedges
+  that fill about 1% of the box fall between the points.
+- **Each voxel inside a tile's box is removed before the box mesher runs.** LittleTiles drops
+  overlapping tiles. `_emit()` claims the voxels inside each tile's box, and `split_layers()` removes the
+  claimed voxels before the box mesher runs. The voxels of a cell outside a clipped box stay
+  with the box mesher, or the material below the clip disappears.
+- **A tile's solid stays inside the tile's block.** `TileBuilder.splitByBlock()` splits each
+  box at block boundaries, and `_emit()` clips each box to the block cell. A tile in the cell
+  above or below can't cover a cell where the plane crosses only the cell boundary, so `_emit()` leaves the voxels of
+  that cell to the box mesher.
+- **The box is clipped and the cutout isn't.** Each fragment from `splitByBlock()` has the full
+  shape extent, and `buildCutout()` sets `pos` to the shape origin minus the fragment's minimum
+  corner. `pos` is negative for each fragment after the first. When the cutout is clamped to the
+  block, LittleTiles renders a separate wedge in each block in place of one plane.
+- **The box isn't shrunk to the voxels.** A box shrunk to the voxels of the cell leaves gaps
+  between neighbouring tiles, and the roof comes out grooved.
+- **Converter shape ids match `ShapeCatalog`.** `shapes.py` and `ShapeCatalog.java` number the
+  six shapes in the order of the table below. `ShapeCatalog` maps each shape id to a
+  `LittleTileShapeMode` constant, so a shape id doesn't depend on the enum ordinal.
+- **The file has the rotation matrix, and the mod resolves the orientation id.** The matrix is
+  row-major, and column j is the world image of template axis j. `mod/tools/orientations.txt` is a
+  dump of `OrientationMapper`, and `orientations.py` has the same 24 matrices. The mod gets the id
+  from `OrientationMapper.toId()`. LittleTiles 1.6.67 has 48 orientation ids, and ids 24 to 47
+  are mirrored. `ModelFile` rejects a matrix with a determinant other than 1, so the converter
+  uses ids 0 to 23.
+- **The half-space forms match the templates.** `shapes.py` defines each template as one or two
+  half-spaces over the unit cube. `tests/test_shapes.py` checks each form against the convex
+  hull of the template OBJ in `converter/tests/data/littletiles_models/`. Each template has
+  faces on the cube planes, and `trimesh.contains` differs from the hull on 2% to 3% of
+  samples for the two-plane shapes. Use the hull as the reference.
 
-```sh
-cd converter && .venv/bin/obj2lt convert model.obj --height 61 --pitch 8 --slopes
-```
+| id | `LittleTileShapeMode` | half-spaces |
+|---:|---|---|
+| 0 | `SLOPE` | one |
+| 1 | `SLOPE_TRIANGLE` | one |
+| 2 | `SLOPE_TRIANGLE_ALT` | two, intersection |
+| 3 | `SLOPE_TRIANGLE_CORNER` | one |
+| 4 | `SLOPE_OUTER_CORNER` | two, intersection |
+| 5 | `SLOPE_INNER_CORNER` | two, union |
 
-Then, to see it in a real client — **boot the server once**, not per test:
+## Two phases
 
-```sh
-cd mod
-./tools/ltdev.sh start                         # ~17 s, leave it up all session
-./tools/ltdev.sh place ../out.ltmodel 0 5 0    # 0.2 s
-./tools/ltdev.sh verify <name> 0 5 0           # 0.2 s
-./tools/ltdev.sh mesh   <name> 0 5 0           # LittleTiles' own geometry as .obj
-./tools/ltdev.sh save   myworld                # creative singleplayer save, spawn set
-```
+`slopes.fit()` runs in two phases. In the fit phase, `fit()` finds the planes. In the
+assignment phase, `_assign()` and `_emit()` choose one plane for each block cell, or leave the
+cell to the box mesher. The choice doesn't depend on the source of the plane or on the order of
+the ramps. A new source of planes, such as a seeder for stairs, belongs in the fit phase and adds
+ramps to the list. When a second path emits tiles, two passes compete for one cell, and the
+output depends on which pass runs first.
 
-Only a change to the **mod's Java** needs a restart; converter changes never do, because
-`/ltimport` reads the `.ltmodel` at command time.
+`fit()` computes in grid cells of `--pitch` LittleTiles units, and multiplies the boxes and
+shapes by the pitch at the end.
 
----
+## Fit phase
 
-## Verified facts
+1. `normals.py` sums `n nᵀ` for each voxel and recovers the axis of the surface without a sign.
+   The source meshes have inconsistent winding, and a one-voxel shell has air on both sides of
+   each surface voxel, so the sign can't come from occupancy. `_groups()` makes the up component
+   positive, and the fall direction follows from the sign of the run component.
+2. `_groups()` keeps a surface voxel when the coherence is at least `--slope-coherence`, the up
+   component is in `UP_RANGE`, and the ridge component is at most `RIDGE_MAX`. `_groups()`
+   groups the voxels by run axis, fall direction, and pitch in buckets of 8°.
+3. `_components()` splits each group by 26-neighbour adjacency. The treads of a voxelized slope
+   meet at edges and corners, and one roof face breaks into strips too short to fit when
+   `_components()` uses face adjacency.
+4. `_ramp_from_samples()` fits a weighted least-squares line through the sub-voxel centroids
+   from `normals.py`. Then `_ramp_from_samples()` snaps the gradient to the simplest fraction with
+   a denominator up to the run length, so two faces of one roof get the same pitch and meet at
+   the ridge without a kink. `_ramp_from_samples()` drops the ramp when the snapped plane is
+   outside `UP_RANGE`, when the fall direction of the fit differs from the fall direction of the normals, or when the p95
+   deviation from the samples is above `--slope-tolerance`.
 
-Trust these; each was measured, and several replaced a confident guess that was wrong.
+Each ramp is a `SLOPE` shape with an extent of whole pitch repeats. The template wedge is
+`y + z <= 1`. Template z is the run, y is up, and x is the ridge. `slope_rotation()` picks the
+orientation that maps those axes to the world axes of the ramp.
 
-**LittleTiles 1.6.31 does not tint cutout tiles.** `LittleTilesBlockRenderHelper` in 1.6.31
-contains **zero** calls to `setColorOpaque_I`; 1.6.37 has one, in `renderTriangles`. A sloped
-tile on 1.6.31 draws with whatever colour was last current, which against `LTColoredBlock`'s
-untextured "clean" sub-block is pure white. This is invisible from the data — the colour is
-correct in the `.ltmodel` *and* in the placed tile's NBT — and it is not Angelica.
-`mod/dependencies.gradle` now pins the 1.6.37 jar from `mod/libs/` through `rfg.deobf`.
+## Assignment phase
 
-**An empty cutout renders as a white cube, not as nothing.** `renderCutout` returns
-`FAILED` and the fallback draws the whole box. So a tile whose wedge misses its box is loudly
-visible. `_emit` checks that the wedge reaches the box on an 8³ probe; before that check
-existed, 78 of 1597 tiles came back with zero triangles.
+`_assign()` gives each surface voxel to the ramp with the plane nearest the voxel's top face.
+The gap has to be at most `--slope-tolerance` plus one voxel, and the voxel has to be within one
+voxel of the ramp's `bounds`. The voxel doesn't have to be inside the wedge. A voxelized shell
+lies on both sides of the surface, and about half of the shell voxels lie above the plane.
 
-**A shape's `size` may exceed one block**, and that is what makes a real pitch possible: a
-roof at 2:3 is one cutout of extent `(x, 64, 96)`, not a staircase. Confirmed by
-`/ltimport verify … strict`, which runs the mod's own CSG: a three-block 3:1 ramp reads
-`0.8333 / 0.5 / 0.1667`, summing to exactly half of three blocks, each block's top edge the
-next one's start. Three identical `0.5`s would mean the extent was being clamped per block.
+`_emit()` then decides each block cell once:
 
-**The orientation table is recoverable offline.** `OrientationMapper` lives in a `client.`
-package but depends only on the JDK and JOML. `mod/tools/orientations.txt` is its dump;
-`converter/obj2lt/orientations.py` carries the same 24 matrices and
-`tests/test_shapes.py` checks the two against each other.
+- A cell without an assigned voxel stays with the box mesher.
+- A cell with voxels of two ramps is contested, and goes to the corner search.
+- A cell with one ramp gets a box. The box is the cell clipped to the shape extent. The cell falls back
+  to boxes when the box is empty, or when a voxel lies more than one voxel above the plane. Such a
+  voxel lies outside the wedge, and the voxel would disappear when `_emit()` claims the cell.
+  `_emit()` claims the voxels below the plane with the rest.
+- The cells of a ramp with fewer than `min_boxes` tiles fall back to boxes. A corner tile is
+  emitted only when one of the corner's two ramps has tiles.
 
-**All six shapes are half-spaces over the unit cube.** Derived by convex-hull decomposition
-of the OBJs the mod ships, vendored at `converter/tests/data/littletiles_models/`. Four are
-an intersection, `SLOPE_INNER_CORNER` is a union. `converter/obj2lt/shapes.py` carries them;
-`tests/test_shapes.py` re-derives and compares.
+## Corner search
 
-> `trimesh.contains` **disagrees with the hull** on the two-plane shapes by 2–3% of samples —
-> every template has faces lying exactly on the cube planes. The hull is the oracle. Do not
-> reintroduce `contains` here.
+`_fit_corner()` samples the cell on a lattice of `CORNER_PROBE` points per axis, and builds the
+solid that the two planes bound in the cell. The solid is the intersection of the two regions below the
+planes when most voxels of the cell lie below both planes, and the union otherwise. `_fit_corner()`
+scores the six shapes at the 24 orientations on three extents, and takes the best match with an
+intersection over union above `CORNER_MIN_IOU`. The three extents are the cell and the extents
+of the two ramps. When the extent is one cell, both planes of the shape are at 45°, and the
+match is at most 0.875. A hip is one ramp's plane cut by a second plane, so a ramp's extent can match a
+hip.
 
-**A ramp's extent has to land on block boundaries, and nothing was making it.** The ridge extent
-came straight from the seed component's voxel range and the run/up extents from the fitted line,
-so at `--pitch 8` — two grid cells to a block — an end landed mid-block about half the time.
-**26 of 27 ramps** on the Wuling roof crop were off the grid on at least one axis. A tile's box
-must sit inside the shape's extent (`shapes.inside` clips every template to its own cube, and a
-box outside it renders as a white cube), so every straddling cell either lost its box outright —
-376 cells — or kept a clipped one and handed the remainder back to the mesher — 412 cells. Those
-788 cells are lines of staircase standing in finished planes, which is what gets reported from in
-game as crossbeams.
+## Report
 
-`PAD_REPEATS` fixes it by extending along the fall line in whole pitch repeats, which is exact
-rather than approximate: adding a repeat at the low end raises the plane's high edge by the rise
-and drops its start by the run, so the rise/run quotient — and therefore the line — is unchanged.
-Padding is applied **after** assignment (`Ramp.bounds` keeps the fitted extent) so a longer shape
-never lets a ramp claim more than it explained.
-
-| | clipped | no box | clean |
-|---|---|---|---|
-| before | 412 | 376 | 1189 |
-| ridge snap only | 382 | 376 | 1219 |
-| pad 2 + ridge snap | **0** | **71** | **1906** |
-
-**A tile's box never leaves its own block, so a neighbour cannot cover anything.**
-`TileBuilder.splitByBlock` splits per block and `_emit` clips every box to its cell. There used to
-be a pass giving a grazed cell's voxels up when the cell above or below had a tile, on the
-reasoning that its wedge covered them. Checked against the built geometry: **0 of 81** such cells
-were covered and all 81 were holes, in lines up to ten cells long. The pass is deleted. What it
-was really treating was the beam above, whose cause was the extent, not the grazing.
-
-**`SOLID_PROBE` at 8 was too coarse to ask its own question.** Of 98 cells an 8-probe called
-empty, **20 were not** — a 16-probe finds a wedge filling about 1% of the box, which is a real
-sliver of roof being handed back to the mesher. The other 78 are still empty at 64, so 16 is
-where the answer stops changing.
-
-**Surface normals have no reliable sign.** The city OBJ is baked HLOD clusters with
-inconsistent winding, so `normals.py` accumulates `n nᵀ` and recovers only an axis. Occupancy
-cannot put the sign back: the default voxelization is a one-voxel shell, so a surface voxel
-has air on both sides. `slopes.py` forces the up component positive instead, which is all a
-fall direction needs.
-
----
-
-## Design
-
-Two phases, and the separation is the whole point.
-
-**Fit** asks only *where are the planes*. Roof-facing surface is the only thing that seeds
-one. Regions grow by **26-neighbour** connectivity — a staircase's treads meet at edges, not
-faces, and 6-neighbour split one roof face into thirty two-cell strips. Each region is fitted
-through the **sub-voxel centroids** the normal pass recorded, and the pitch is snapped to the
-simplest fraction the run can carry, so two faces of one roof agree exactly instead of
-getting 15/23 and 16/24 and meeting at a kink.
-
-**Assign and emit** asks, per block cell, *which plane bounds the material here*. One answer
-per cell, however the plane was found.
-
-That second phase is the load-bearing idea and it took three attempts:
-
-| attempt | what broke |
-|---|---|
-| one tile per cell, whole-cell box, biggest-fit-wins | any cell with two surfaces served only one; artefacts settled by precedence, so behaviour on 66k tiles didn't follow from behaviour on a gable |
-| tighten the box to the voxels it explains | tiles stopped meeting; roof came out grooved |
-| tighten on the **ridge axis only** | seams remained, and it didn't help the case it was for |
-
-What works: a cell gets a tile only if the winning plane accounts for **everything** in it.
-One stray voxel left for the box mesher would be a box overlapping the tile, which
-LittleTiles rejects outright. That is a structural guarantee, not a tuned one.
-
-A separate pass for a wall's raking edge was written and then **deleted**: a gable end is
-bounded by the roof's *own* plane. Finding it twice — once as a roof, once as a rake — and
-having the two fight over the cell was the entire source of the old design's
-order-dependence. If you find yourself adding a second way to *emit*, stop; add a second way
-to **seed** instead and let phase two stay as it is.
-
----
-
-## Reading the report
-
-Every run prints what it could not do. Silence would be worse than fallback: a refused cell
-is a cell that stays a staircase, and on unfamiliar geometry that is the first sign the fit
-is wrong.
+`obj2lt convert --slopes` prints the counts of `SlopeReport` on one line, and leaves out a count
+of zero. A run on a roof prints a line such as:
 
 ```
 slopes: 2396 sloped tiles across 27 ramps, 1036 cells contested by two ramps,
@@ -161,245 +142,116 @@ slopes: 2396 sloped tiles across 27 ramps, 1036 cells contested by two ramps,
         94 cells the wedge did not reach, left to the mesher
 ```
 
-- **contested** — two planes bound one cell. A hip, valley or ridge.
-- **solved with a corner shape** — template-matched against the solid the two planes
-  describe, all 6 shapes × 24 rotations, accepted at IoU ≥ 0.90.
-- **clipped at a ramp's end** — the cell straddles the extent boundary; only the voxels the
-  clipped box covers are claimed. Claiming the rest deleted material with nothing drawn, which
-  looked like a notch out of the wall under an eave. Since `PAD_REPEATS` this should be **0** on
-  ordinary geometry; if it comes back, the padding failed to reach a block boundary and the
-  crossbeams are back with it, so the count is worth watching rather than skimming.
-- **the wedge did not reach** — surface only grazes the cell boundary. The cell keeps its voxels
-  and the mesher draws them. It used to give them up when a neighbour had a tile; that neighbour
-  could never actually cover them and every such cell was a hole.
+| count | cells |
+|---|---|
+| contested by two ramps | cells with voxels of two ramps. Such a cell is at a hip, valley, or ridge |
+| solved with a corner shape | contested cells with a corner tile |
+| fell back to boxes | cells left to the box mesher by a failed corner search, a voxel above the plane, an empty box, a ramp under `min_boxes` tiles, or a corner without a ramp that has tiles |
+| clipped at a ramp's end | tiles whose box covers part of the cell's voxels. A nonzero count means a ramp end inside a block |
+| the wedge did not reach | cells where the plane crosses only the cell boundary. `_emit()` leaves the voxels of these cells to the box mesher |
 
----
+A cell that falls back stays a staircase. When the geometry is new, a high fallback count is the
+first sign of a bad fit.
 
-## Reported failure cases
+## Checks in game
 
-Everything below was seen in a real client and traced. Symptom first, because that is what
-you will have. "Fixed" means fixed and verified in game, not merely believed.
+`obj2lt debug-slope` writes a small test model with one shape. Place the test model on the server of the test loop below,
+and measure the slope:
 
-| what you see | cause | status |
-|---|---|---|
-| Sloped surfaces are **pure white**, ordinary tiles beside them correctly tinted | LittleTiles **1.6.31** never calls `setColorOpaque_I` in its cutout path, so the tile draws with whatever colour was current — and `LTColoredBlock` meta 0 is a white texture | **fixed** by pinning 1.6.37 in `dependencies.gradle` |
-| Scattered **solid white cubes** among otherwise good geometry | a tile whose wedge missed its box: LittleTiles' CSG returns an empty mesh, `renderCutout` yields `FAILED`, and the fallback draws the full box | **fixed** — `_emit` requires the wedge to reach the box (78 of 1597 before) |
-| **Beams laid across a slope**, parallel to the ridge | *not* the grazed cells, as first believed — the ramp's extent stops mid-block, so cells at its edge lose their box and fall back to the staircase | **fixed** — `PAD_REPEATS`, see below |
-| A **notch cut out of the wall** under an eave | a cell straddling the end of a ramp's extent had its box clipped, but *all* its voxels were claimed, so the material below the clip was drawn by nobody | **fixed** — only what the box covers is claimed |
-| A **step and a vertical face at the ridge**, where two roof faces should meet | the apex cell is bounded by two planes; one `SLOPE` cannot express both, so one face wins and the other terminates | **open** — see problem 2 |
-| **Stairs and cliffs stay blocky** while roofs go smooth | a staircase is flat treads plus vertical risers, both outside the seed band, so no plane is ever proposed there | **open** — see problem 1 |
-| Roof colours look like **random noise** | the source roof is finely striped and a stripe is thinner than a voxel | **open, has a knob** — see problem 4 |
-| **See-through slits** along a roof, ten cells long | grazed cells gave their voxels up believing a neighbouring tile covered them; a tile's box never leaves its own block, so nothing did | **fixed** — the claim is deleted, they keep their voxels |
-| **Floating slopes** under the pavilion eaves | nothing floats: the slope pass adds **zero** disconnected geometry. What is there is a thickened eave — the wedge fills its whole block cell below the plane, and at a free edge that is up to a block of solid where the source was a thin shell | **not a defect**, measured; see below |
-
-Two of these — the beams and the ridge step — looked like one symptom and were two unrelated
-causes. Measure before grouping.
-
-## What to do next, in order
-
-1. **A boundary seeder** (problem 1). Biggest change to what the output looks like: it is the
-   only thing that will touch stairs, cliffs, terraces and podiums, which are most of Wuling.
-   Feed it into the ramp list; do not let it emit. Problem 0 makes this more urgent, not less —
-   at fine pitch the normal-seeded regions fragment and the fallback count roughly triples.
-2. **Vectorise the corner search.** 1036 cells x 3 extents x 6 shapes x 24 rotations is 447k
-   `shapes.inside` calls, 24% of the converter's runtime at `--pitch 8`. Note it is *not* the
-   bottleneck at fine pitch — contested cells barely grow while voxels grow 4x per halving — so
-   measure before optimising: at `--pitch 2` the time is in `minimize_tiles` and colour sampling.
-3. **Mark the three slow tests** `@pytest.mark.slow` — 62 of the suite's 78 s is
-   `test_nearest_scales_to_a_modpack_palette` and two rasterizer tests, none of which touch
-   slopes. `pytest tests/test_slopes.py tests/test_shapes.py` is 7 s.
-4. **Then the whole district**, not before: the report's fallback counts are the gate. A district
-   does not fit in memory in one pass, so it has to be cut — use scene mode (below) rather than
-   converting pieces independently.
-
-Both of the things this list used to open with are done. The floating slopes were not a defect
-(see the failure table) and the crossbeams were the extent, not the emitter.
-
-## Open problems
-
-**0. The fit gets *worse* as the pitch gets finer, which is the opposite of the intuition.**
-Same crop, same fitter, only `--pitch` changed:
-
-| pitch | ramps | sloped tiles | cells fell back to boxes |
-|---|---|---|---|
-| 8 | 27 | 2396 | 523 |
-| 4 | 51 | 1652 | 1620 |
-| 2 | 92 | 2333 | 1765 |
-
-Finer voxels fragment the seed regions — a roof face that was one 26-connected component at
-half-block voxels breaks into several at eighth-block ones, and each fragment is separately too
-short, too noisy, or disagrees with its neighbours on pitch. So a boundary seeder (problem 1)
-matters **more** at fine pitch, not less, and anyone reaching for `--pitch 2` to get more detail
-should know they are also getting a worse fit. At `--pitch 2` on Wuling the honest answer today
-is to leave `--slopes` off.
-
-**1. Stairs and cliffs are never fitted, and cannot be.** Measured band distribution of the
-Wuling crop's surface:
-
-```
-|n.y| 0.000–0.050   40.9%   vertical wall
-      0.050–0.350    5.3%   rejected as wall
-      0.350–0.985   10.1%   in the seed band
-      0.985–0.999    2.8%   rejected as too flat
-      0.999–1.010   40.8%   dead flat
+```sh
+cd converter && .venv/bin/obj2lt debug-slope -o ../slope3.ltmodel
+cd converter && .venv/bin/obj2lt debug-slope -o ../wedge.ltmodel --size 16,16,16 --orientation 5
 ```
 
-82% is dead-flat or vertical, and a staircase is exactly that. It yields **no seed voxels**,
-so no plane is ever proposed. The fix is a second seeder over a region's **upper boundary**
-rather than its normals — fit a plane to the top of a stepped region. Phase two needs no
-change. An earlier version of this existed as `_monotonic_rakes`; recover it from git rather
-than rewriting, but feed it into the ramp list instead of emitting from it.
-
-**2. Corner shapes rarely win on merit.** Of 1845 shaped tiles, 1828 are plain `SLOPE` and
-only 17 are corners (`SLOPE_TRIANGLE` 6, `SLOPE_TRIANGLE_CORNER` 6, `SLOPE_INNER_CORNER` 5).
-Most contested cells turn out to be better described by *one* plane at the right extent.
-
-The extent candidate is what matters, and it is worth knowing why. Over 200 contested cells:
-
-| shape extent | mean IoU | ≥ 0.90 |
-|---|---|---|
-| the cell | 0.755 | **0 of 200** |
-| a ramp's own extent | 0.833 | **131 of 200** (max 1.000) |
-
-Forcing the cell extent pins both of the shape's planes to 45°, capping the match at 0.875
-forever. Inheriting a ramp's extent *is* what a hip is — that ramp's plane, cut by a second.
-373 further contested cells are entirely solid (both planes above them) and correctly need no
-tile at all.
-
-**3. Off-axis walls are untouched.** Wuling is authored ~48.8° from the world axes, so walls
-staircase *in plan*, which no axis-aligned cutout helps. Bake the angle in with the
-converter's `--rotate`; `examples/build_city_block.py` measures 19% fewer tiles from doing so.
-
-**4. Fine stripes alias.** The roofs are finely striped in the source and a stripe is thinner
-than a voxel at `--pitch 8`, so colour comes out as per-tile noise. `--merge-tolerance` is the
-lever, not slopes:
-
-| `--merge-tolerance` | tiles | colours |
-|---|---|---|
-| 12 (default) | 64,145 | 529 |
-| 25 | 52,019 | 440 |
-| 40 | 46,696 | 340 |
-
-**And no pitch will recover them, because they are not in the source.** The roof ribs visible in
-the game are neither geometry nor available in the atlas:
-
-- the crop is 18,756 triangles over 79 x 61 x 89 m, median edge **1.05 m**. Only 18% of triangles
-  are smaller than a `--pitch 8` voxel and 4.3% smaller than `--pitch 4`. It is a baked HLOD
-  shell; there are no ribs to find.
-- the baked HLOD0 atlases carry **2.5–4.6 texels per metre** — a 256² atlas over a 64 m cluster is
-  exactly 4/m. At `--pitch 8` we take 2 samples per block, under the texture. **`--pitch 4` matches
-  it. Past `--pitch 4` there is no more information and finer voxels only interpolate.**
-
-So `--pitch 4` is the resolution ceiling of this data, and the crispness in the game screenshots
-lives on the original prop meshes and their own textures — the `P_` prefab instances in the
-extraction repo's open problem 2, not anything the converter can do.
-
-**5. Floating slopes — closed, nothing floats.** Rasterizing the mod's own `dumpmesh` output and
-labelling 26-connected components at 0.25-block separation gives **one** detached piece in the
-whole crop, and that piece is already detached in the source voxels. The slope pass adds no
-disconnected geometry at all.
-
-What is really there is a thickened eave, and it is inherent rather than a bug: a tile's wedge
-fills its whole block cell below the plane, so at a free edge — eave soffit, verge, ridge cap —
-that becomes up to a block of solid where the source was a thin shell. Against the box build,
-the slope pass adds 137 block volumes and removes 585; nothing it adds is more than **1.02
-blocks** from a source voxel, and 90% is within half a block.
-
-Worth knowing before trying to "fix" it: the design notes above record that tightening the box
-to the voxels it explains was tried twice and grooved the roof both times. Any fix here refuses
-cells; it does not shrink boxes.
-
----
-
-## Cutting a district into pieces
-
-A district does not fit in memory in one pass, so it has to be cut. Converting the pieces
-independently does not work, and the reason is worth stating because both halves are invisible
-until you look at a join.
-
-**The scale is derived per piece.** `voxelize` scales by `(height x 16 - pitch) / extents_y`, and
-two pieces of one district are different heights, so they come out at different blocks-per-metre.
-`--scale` alone does not fix this; it still normalises against the mesh's own bounds.
-
-**The lattice is anchored per piece.** Each is rebased on its own lowest voxel, so neighbours sit
-a fraction of a block out of step and a wall crossing the join gets a notch.
-
-`--scene-origin X,Y,Z` with `--scale` fixes both: the scale is stated rather than derived and the
-lattice is anchored at one point for the whole district. The piece is still indexed from its own
-zero, and the run prints the whole-block offset to place it at.
-
-**And the pieces must be cut overlapping.** `crop_obj.py` keeps a face whose centroid is inside
-the box, so a triangle lying across a cut is voxelized whole by whichever piece owns it and spills
-into its neighbour — measured at **26,701 cells double-claimed** on a 2x2 test cut, and
-LittleTiles answers overlapping tiles by dropping them. Cut with a margin larger than the biggest
-straddling triangle and pass `--scene-clip` to give each piece the half-open box it owns. Then
-every cell falls in exactly one piece.
-
-Verified on the roof crop, four pieces against the same model converted whole:
-
-```
-whole 589,377 cells | pieces 589,377 cells
-  identical occupancy: True     missing: 0     extra: 0     OVERLAP: 0
+```sh
+./tools/ltdev.sh place  ../slope3.ltmodel 0 5 0
+./tools/ltdev.sh shapes slope3
+./tools/ltdev.sh verify slope3 0 5 0 strict
 ```
 
-Without the clip the same cut is `OVERLAP: 26,701`, and occupancy still compares equal — so
-comparing occupancy alone will tell you it works when it does not. Count the duplicates.
+`/ltimport shapes` resolves each shape and rotation of the model, and doesn't place tiles.
 
----
+- `--preview` draws one pixel per 1/16 block, so a sloped tile appears in the preview as a
+  staircase. `/ltimport dumpmesh` writes the mesh that LittleTiles builds.
+- `dumpmesh` writes each tile as a closed solid. Two touching tiles then have coincident faces,
+  and a renderer z-fights the faces into a dark line. In game, LittleTiles doesn't render such
+  faces. Before you chase such a
+  line, check whether the boxes touch.
+- `/ltimport verify` compares the placed tiles with an expectation built from the same file, so
+  a misreading of the cutout passes. `verify … strict` builds the mesh of each sloped tile with `Mesh3dUtil.meshFromTile()` of
+  LittleTiles, and prints the bounds and volume of the mesh. When `strict` runs on the default `obj2lt debug-slope` ramp (a
+  ramp that rises 1 block over 3 blocks), the readings are `0.8333 / 0.5 / 0.1667`. The three readings sum to 1.5 blocks. Three readings of 0.5 mean that the extent is clamped to each block.
+- Check the seams between sloped tiles along the ridge axis as well as the run and up axes.
+- Sloped tiles in pure white beside tinted plain tiles mean a LittleTiles build without the
+  `Tessellator.setColorOpaque_I` call in the cutout path. In 1.6.67 the call is at
+  `LittleTilesBlockRenderHelper.java:262`. Gradle takes the LittleTiles version of the dev client and
+  server from `mod/dependencies.gradle`.
 
-## Gotchas that cost real time
+## Test loop
 
-- **`--preview` cannot show you a slope.** It rasterises one pixel per 1/16 block, which is
-  the box grid's resolution but not a cutout's — a cutout is a real plane. A seamless roof
-  renders as the staircase it replaced. `/ltimport dumpmesh` is the only honest view.
-- **`dumpmesh` writes each tile as a closed solid**, so where two meet you get coincident
-  faces and a renderer z-fights them into a dark line. In game LittleTiles culls those. Before
-  chasing such a line, group the boxes by column and check whether the tiles actually touch.
-- **`verify` cannot catch a misunderstanding of the cutout**, because it compares our
-  expectation against a tile built from that same expectation. `verify … strict` runs the
-  mod's CSG and reports real bounds and volumes. Use it.
-- **Check all three adjacency directions.** Gaps between sloped tiles appeared only along the
-  **ridge** axis; run and up were clean, and checking just those two said everything was fine.
-- **The dev runtime resolves LittleTiles from Gradle, not from `run/*/mods`.** Everything was
-  tested against 1.6.31 for a long time while the 1.6.37 jar sat unused in `~/Downloads`.
-  Check `dependencies.gradle` before trusting any in-game observation.
-- **Never hardcode a sleep around the server.** Boot is 9 s and placing 52k tiles is under a
-  second; a loop that took 5–6 minutes was 290 s of `sleep` and nothing else. `ltdev.sh`
-  synchronises on a `say <marker>` echoed back into the log.
-- **Watch out for shadowed locals.** A `first` meaning "lower axis" was clobbered by a
-  pre-existing `first` meaning "lower level" once per loop iteration, collapsing 319 boxes
-  onto 21 positions. The tests caught it; reading the code twice had not.
-- **`pkill -f` matches the invoking shell.** It killed the agent's own session twice. `pgrep -f`
-  has the same edge and it is worse, because it fails silently: `while pgrep -f "foo.py"; do
-  sleep 30; done` never exits, since the waiting shell's own command line contains `foo.py` and
-  matches. Wait on a **file** condition instead — `grep -q done run.log`.
-- **Never pipe `ltdev.sh start`.** It detaches a subshell whose `tail -f` inherits your stdout, so
-  `| tail -2` never sees EOF and hangs until the harness kills the process group — taking the
-  server you just booted with it. Redirect to a file. A leftover server then holds port 25565 and
-  the next three boots die on `FAILED TO BIND TO PORT`, which reads like a different problem.
-- **The dev heaps are far too small and the obvious fix does not work.** RFG gives the server 4 GB
-  and the client 6 GB; a placed LittleTiles tile costs about **2.8 KB resident**, so a district
-  dies on `GC overhead limit exceeded` after ~3 M tiles. `obj2lt.serverHeap` / `obj2lt.clientHeap`
-  in `gradle.properties` set them. They have to be applied in `doFirst` — RFG configures its run
-  tasks after the build script is evaluated, so a plain `maxHeapSize =` is silently overwritten
-  and the JVM still comes up on the default. Check `ps -o args= -p <pid> | grep -o '\-Xmx[0-9]*[GM]'`
-  rather than trusting the build script.
-- **The same 2.8 KB is what the client pays for loaded chunks.** At a district's ~12k tiles per
-  chunk that is ~10 GB at render distance 8 and ~21 GB at 12, before rendering. A build that only
-  fits the server by brute force is one nobody can walk around in.
+```sh
+cd converter && .venv/bin/obj2lt convert model.obj --height 61 --pitch 8 --slopes -o ../out.ltmodel
+```
 
----
+From `mod/`:
+
+```sh
+./tools/ltdev.sh start
+./tools/ltdev.sh place ../out.ltmodel 0 5 0
+./tools/ltdev.sh verify <name> 0 5 0
+./tools/ltdev.sh mesh   <name> 0 5 0
+./tools/ltdev.sh save   myworld
+```
+
+Restart the server only after a change to the mod's Java. `/ltimport` reads the `.ltmodel`
+file each time the command runs. Redirect the output of `ltdev.sh start` to a file. `ltdev.sh
+start` starts the server in the background on the script's stdout, so a reader of a pipe never
+gets end of file, and the command hangs.
 
 ## Tests
 
-`cd converter && .venv/bin/python -m pytest` — 143 tests.
+`cd converter && .venv/bin/python -m pytest` runs the suite. Two tests check for errors that the
+mod doesn't report:
 
-The two that matter most:
+- `tests/test_shapes.py` checks each half-space form against the template meshes, and the
+  orientation table against the LittleTiles dump. A wrong form or table gives a valid file with
+  roofs in the wrong orientation.
+- `tests/test_slopes.py::test_claimed_voxels_are_removed_not_duplicated` expands the sloped and
+  plain boxes together, and fails when two boxes overlap.
 
-- `tests/test_shapes.py` — every half-space form against the mod's own template meshes, plus
-  the orientation table against LittleTiles' dump. An error here is completely silent: the
-  converter emits a well-formed file, the mod places it without complaint, and a roof faces
-  the wrong way.
-- `tests/test_slopes.py::test_claimed_voxels_are_removed_not_duplicated` — expands the sloped
-  and plain boxes together and asserts a disjoint voxel set. This is the one that catches an
-  overlap, which LittleTiles resolves by dropping tiles rather than by complaining.
+These commands check the mod on a dev server:
+
+- `/ltimport verify` reads the tiles back from the world and compares them with the `.ltmodel` file. Run `verify` again
+  after a restart of the server to check the tiles that the server saved and loaded.
+- `/ltimport verifyblueprint <name> [pieceBlocks]` builds the blueprint pieces of `/ltimport give` without giving an item, reads each
+  piece back with `ItemRecipe.getPreview()` of LittleTiles, and compares the voxels with the `.ltmodel` file.
+
+A client (`./gradlew runClient`) is needed to check how a player places a blueprint, the item tooltip, and the
+preview.
+
+## Known limits
+
+- **Stairs and cliffs.** Flat treads and vertical risers are outside `UP_RANGE`, so a staircase
+  doesn't seed a ramp. In the roof crop[^1], 82% of the surface is flat or vertical. A seeder
+  that fits a plane to the upper boundary of a stepped region is open work, and belongs in the
+  fit phase.
+- **Fine pitch.** When the pitch is finer, one roof face breaks into several seed regions, and
+  each region is shorter and noisier. Fewer cells fall back at `--pitch 8` than at a finer pitch:
+
+  | `--pitch` | ramps | sloped tiles | cells fell back to boxes |
+  |---:|---:|---:|---:|
+  | 8 | 27 | 2396 | 523 |
+  | 4 | 51 | 1652 | 1620 |
+  | 2 | 92 | 2333 | 1765 |
+
+- **Ridges and hips.** A cell at a ridge apex lies under two planes, and one `SLOPE` has one
+  plane. When the corner search fails, the cell falls back to boxes, and a step appears at the
+  ridge.
+- **Off-axis walls.** An axis-aligned cutout can't follow a wall at an angle to the world axes.
+  `--rotate` turns the model so that the walls align with the axes.
+- **Free edges.** The wedge fills the cell below the plane, so at an eave, a verge, or a ridge
+  cap a tile is up to one block thick where the source was a thin shell.
+
+[^1]: Measurements on this page come from a crop of the Wuling city model. The crop is 79 x 61 x
+    89 m and has 18,756 triangles. The conversion ran at `--pitch 8`, and the fine-pitch table
+    has the other pitches.

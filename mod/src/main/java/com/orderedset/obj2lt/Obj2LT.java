@@ -1,64 +1,72 @@
 package com.orderedset.obj2lt;
 
-import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
 
 import cpw.mods.fml.common.FMLCommonHandler;
 import cpw.mods.fml.common.Mod;
 import cpw.mods.fml.common.event.FMLPreInitializationEvent;
 import cpw.mods.fml.common.event.FMLServerStartingEvent;
 
+/**
+ * Obj2LT registers the {@code /ltimport} command. {@link CommandLTImport} places the models of
+ * {@code config/obj2littletiles} as LittleTiles tiles.
+ */
 @Mod(
     modid = Obj2LT.MODID,
     version = Tags.VERSION,
     name = "Obj2LittleTiles",
     acceptedMinecraftVersions = "[1.7.10]",
-    // Nothing here registers a block, item or network channel: models are written as
-    // LittleTiles tile entities server-side and LittleTiles alone syncs and draws them.
-    // Without this, FML defaults to "only this version" and would refuse a client that
-    // does not carry the identical jar, which for a server-side tool is pure friction.
+    // The mod doesn't register a block, item, or network channel, so a player without the mod can join. When
+    // acceptableRemoteVersions is empty, a player can join only with the same version of the mod.
     acceptableRemoteVersions = "*",
     dependencies = "required-after:littletiles@[1.6.67,)")
 public class Obj2LT {
 
     public static final String MODID = "obj2lt";
+    public static final Logger LOG = LogManager.getLogger(MODID);
 
-    /** Where the Python converter's .ltmodel files are expected to live. */
-    public static File modelDir;
+    /** Directory for the {@code .ltmodel} files of the Python converter. */
+    public static Path modelDir;
 
     @Mod.EventHandler
-    public void preInit(FMLPreInitializationEvent event) {
-        modelDir = new File(event.getModConfigurationDirectory(), "obj2littletiles");
-        if (!modelDir.exists() && !modelDir.mkdirs()) {
-            throw new RuntimeException("could not create model directory " + modelDir);
-        }
+    public void preInit(FMLPreInitializationEvent event) throws IOException {
+        final Path configDir = event.getModConfigurationDirectory()
+            .toPath();
+        modelDir = Files.createDirectories(configDir.resolve("obj2littletiles"));
 
-        // Sloped tiles are placed by orientation id, looked up in a table checked in here
-        // rather than read from LittleTiles' client-only OrientationMapper. If the two ever
-        // diverge, every slope in every model turns to face somewhere else -- geometry that
-        // still looks like a building, so nothing downstream would catch it. Fail here
-        // instead. selfCheck returns null when the mapper is not loadable at all, which is a
-        // dedicated server and exactly the case the table exists for.
-        String complaint = Orientation.selfCheck();
-        if (complaint != null) throw new RuntimeException("[obj2lt] " + complaint);
-
-        // Opt-in, and only when config/ltbench.properties says so, so an ordinary client never
-        // notices this exists.
         if (event.getSide()
-            .isClient()) registerBench(event.getModConfigurationDirectory());
+            .isClient()) registerBench(configDir);
     }
 
-    /**
-     * Separate method so the verifier only resolves {@link FpsBench} -- and through it
-     * {@code Minecraft} -- on a client. Inlined, it would drag Minecraft onto a dedicated server.
-     */
-    private static void registerBench(File configDir) {
-        FpsBench bench = new FpsBench(configDir);
-        if (bench.enabled()) {
+    private static void registerBench(Path configDir) {
+        FpsBench bench = FpsBench.loadBench(configDir);
+        if (bench != null) {
             FMLCommonHandler.instance()
                 .bus()
                 .register(bench);
-            System.out.println("[obj2lt] framerate benchmark armed");
+            LOG.info("ltbench.armed");
         }
+    }
+
+    /**
+     * Find {@code name} in {@link #modelDir}, and add {@code extension} to a name without the extension.
+     *
+     * @param kind the word for the file in the error messages, such as {@code model}
+     */
+    static Path findModelDirFile(String name, String extension, String kind) throws IOException {
+        // a name with a path separator or `..` could resolve outside `modelDir`
+        if (name.contains("/") || name.contains("\\") || name.contains("..")) {
+            throw new IOException("invalid " + kind + " name: " + name);
+        }
+
+        final Path file = modelDir.resolve(name.endsWith(extension) ? name : name + extension);
+        if (!Files.isRegularFile(file)) throw new IOException("no such " + kind + ": " + file.getFileName());
+        return file;
     }
 
     @Mod.EventHandler

@@ -1,14 +1,16 @@
 package com.orderedset.obj2lt;
 
 import java.io.BufferedReader;
-import java.io.File;
-import java.io.FileReader;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
 
+import com.github.bsideup.jabel.Desugar;
+
 /**
- * A CSV list of model placements, for building a whole scene in one command.
+ * A manifest has one model placement per line, so a player can build a whole scene with one command.
  *
  * <pre>
  * # model,x,y,z[,rx,ry,rz]
@@ -16,57 +18,24 @@ import java.util.List;
  * statue_body,120,68,-340,0,90,0
  * </pre>
  *
- * Blank lines and lines starting with {@code #} are ignored. Coordinates are the block
- * the model's minimum corner lands on, matching {@code /ltimport place}.
- *
- * Rotations may be any angle and are snapped to the nearest quarter turn, so a manifest
- * generated from a real engine's transforms can be used as-is; how far anything had to
- * move is reported. The automatic player-facing yaw is deliberately not applied here,
- * since a scene's orientation comes from the manifest rather than from where the player
- * happens to stand.
+ * x, y, and z are the block of the minimum corner of the model.
  */
 public class Manifest {
 
     public static final String EXTENSION = ".csv";
 
-    public static class Entry {
-
-        public final String model;
-        public final int x, y, z;
-        public final Rotation rotation;
-        public final int line;
-
-        Entry(String model, int x, int y, int z, Rotation rotation, int line) {
-            this.model = model;
-            this.x = x;
-            this.y = y;
-            this.z = z;
-            this.rotation = rotation;
-            this.line = line;
-        }
-    }
-
-    /** Snapping below this is not worth mentioning; it is just float noise. */
-    private static final double SNAP_WARN_DEGREES = 1.0;
+    private static final double SNAP_NOISE_DEGREES = 1.0;
 
     public final List<Entry> entries = new ArrayList<Entry>();
     public final List<String> problems = new ArrayList<String>();
 
-    /** How many entries had a rotation snapped to a quarter turn, and by how much. */
-    public int snapped;
-    public double worstSnap;
+    public int noticeableSnapCount;
+    public double worstSnapDegrees;
 
     public static Manifest read(String name) throws IOException {
-        if (name.contains("/") || name.contains("\\") || name.contains("..")) {
-            throw new IOException("invalid manifest name: " + name);
-        }
-
-        File file = new File(Obj2LT.modelDir, name.endsWith(EXTENSION) ? name : name + EXTENSION);
-        if (!file.isFile()) throw new IOException("no such manifest: " + file.getName());
-
         Manifest manifest = new Manifest();
-        BufferedReader reader = new BufferedReader(new FileReader(file));
-        try {
+        try (BufferedReader reader = Files
+            .newBufferedReader(Obj2LT.findModelDirFile(name, EXTENSION, "manifest"), StandardCharsets.UTF_8)) {
             String line;
             int number = 0;
             while ((line = reader.readLine()) != null) {
@@ -88,33 +57,32 @@ public class Manifest {
                         double ry = Double.parseDouble(fields[5]);
                         double rz = Double.parseDouble(fields[6]);
 
-                        // Snap rather than reject: manifests generated from a real engine's
-                        // transforms carry whatever angles the scene had, and an off-axis
-                        // rotation cannot be represented on the 1/16 grid anyway.
-                        rotation = Rotation.snapped(rx, ry, rz);
+                        // a manifest exported from the transforms of a game engine has angles between quarter turns
+                        rotation = Rotation.snappedToQuarterTurns(rx, ry, rz);
 
-                        double error = Rotation.snapError(rx, ry, rz);
-                        if (error > SNAP_WARN_DEGREES) {
-                            manifest.snapped++;
-                            manifest.worstSnap = Math.max(manifest.worstSnap, error);
+                        double snapDegrees = Rotation.largestSnapErrorDegrees(rx, ry, rz);
+                        if (snapDegrees > SNAP_NOISE_DEGREES) {
+                            manifest.noticeableSnapCount++;
+                            manifest.worstSnapDegrees = Math.max(manifest.worstSnapDegrees, snapDegrees);
                         }
                     }
 
                     manifest.entries.add(
                         new Entry(
                             fields[0],
-                            Integer.parseInt(fields[1]),
-                            Integer.parseInt(fields[2]),
-                            Integer.parseInt(fields[3]),
-                            rotation,
-                            number));
+                            new BlockPos(
+                                Integer.parseInt(fields[1]),
+                                Integer.parseInt(fields[2]),
+                                Integer.parseInt(fields[3])),
+                            rotation));
                 } catch (IllegalArgumentException e) {
                     manifest.problems.add("line " + number + ": " + e.getMessage());
                 }
             }
-        } finally {
-            reader.close();
         }
         return manifest;
     }
+
+    @Desugar
+    public record Entry(String model, BlockPos position, Rotation rotation) {}
 }

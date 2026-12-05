@@ -24,8 +24,8 @@ from .voxelize import load_mesh, voxelize
 WARN_TILES_PER_BLOCK = 400
 """Above this many tiles in a single block, framerate starts to suffer noticeably."""
 
-BYTES_PER_TILE = 15.2
-"""Measured compressed cost of one tile in saved chunk NBT (14089 tiles -> 209 KiB)."""
+BYTES_PER_TILE = 16.62
+"""Compressed cost of one tile in saved chunk NBT, measured with LittleTiles 1.6.67 on a chunk of 215,441 tiles."""
 
 VANILLA_CHUNK_LIMIT = 255 * 4096
 """RegionFile stores a chunk's sector count in one byte, so a chunk over this many

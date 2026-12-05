@@ -1,279 +1,182 @@
-# The `.ltmodel` format
+# `.ltmodel` format
 
-A gzipped NBT file — the interchange between the Python converter and the Forge mod.
-
-It is deliberately dumb: a flat list of coloured boxes and the block to tint. **No
-LittleTiles NBT knowledge lives on the Python side.** The mod builds real tiles through
-LittleTiles' own classes, so a change to the mod's tile serialisation cannot invalidate
-files produced by the converter.
+A `.ltmodel` file is a gzipped NBT compound. `converter/obj2lt/ltmodel.py` writes the file, and `ModelFile.read()` in
+the mod reads the file. The file has a list of coloured boxes, an optional layer of whole blocks, and optional slope
+shapes. The converter doesn't write LittleTiles NBT. The mod builds tiles through LittleTiles classes, so the format
+stays the same when the tile NBT of LittleTiles changes.
 
 ## Root compound
 
 | Key | Type | Meaning |
 | --- | --- | --- |
-| `version` | TAG_Int | Format version. Currently `3`; readers accept `1` and `2`. |
-| `name` | TAG_String | Display name, used for the blueprint item names. |
-| `sizeX` / `sizeY` / `sizeZ` | TAG_Int | Extent in LittleTiles units (1/16 block), covering both layers. |
+| `version` | TAG_Int | Lowest format version that has each key of the file, `1` to `3`. |
+| `name` | TAG_String | Display name. Each blueprint item name starts with `name`. |
+| `sizeX` / `sizeY` / `sizeZ` | TAG_Int | Extent in LittleTiles units (1/16 block) of both layers. |
 | `block` | TAG_String | Registry name of the block to tint. Default `littletiles:LTColoredBlock`. |
 | `meta` | TAG_Int | Metadata of that block. Default `0`. |
-| `boxes` | TAG_Int_Array | `7 * N` ints — see below. |
+| `boxes` | TAG_Int_Array | `7 * N` ints. See `boxes`. |
 | `palette` | TAG_List of TAG_String | *v2, optional.* Block palette, `"minecraft:wool:14"`. |
-| `paletteRgb` | TAG_Int_Array | *v2, optional.* One packed `0xRRGGBB` per palette entry. |
-| `blocks` | TAG_Int_Array | *v2, optional.* `4 * K` ints — see below. |
-| `shapes` | TAG_Int_Array | *v3, optional.* `17 * S` ints — see below. |
+| `paletteRgb` | TAG_Int_Array | *v2, optional.* One packed `0xRRGGBB` for each palette entry. |
+| `blocks` | TAG_Int_Array | *v2, optional.* `4 * K` ints. See `blocks` and `palette`. |
+| `shapes` | TAG_Int_Array | *v3, optional.* `17 * S` ints. See `shapes`. |
 
-`version` is the **minimum reader** a file needs, not the writer's version. A model with no
-block layer is still stamped `1`, so a mod jar built before v2 existed keeps reading
-everything it could read before; only a file that actually uses the new keys demands a new
-reader. In the other direction both readers accept 1 and 2. A model may instead have
-`boxes` empty, when every voxel landed on the block grid.
+`ltmodel.py` writes `version` 3 when the file has `shapes`, 2 when the file has `blocks`, and 1 otherwise. A reader that
+accepts only version 1 can read each file without blocks and shapes. `ModelFile.read()` and `ltmodel.load()` accept
+versions 1 to 3. `boxes` can be empty when the model is all whole blocks, and `ModelFile.read()` rejects a file when
+`boxes` and `blocks` are both empty.
 
 ## `boxes`
 
 Stride 7: `minX, minY, minZ, maxX, maxY, maxZ, rgb`.
 
-- Coordinates are in **LittleTiles units** (1/16 block), **absolute** relative to the
-  model's minimum corner, and **max is exclusive**. A single 1/16 voxel at the origin is
-  `0,0,0, 1,1,1`. Boxes routinely span more than one block; the mod splits them at block
-  boundaries when placing.
-- `rgb` is packed `0xRRGGBB`, matching `ColorUtils.RGBToInt`. There is **no alpha channel**
-  in the 1.7.10 fork.
-- `rgb == -1` means "no tint" — the mod emits a plain `BlockTileBlock` instead of a
-  `BlockTileColored`.
+- Coordinates are in LittleTiles units (1/16 block) from the minimum corner of the model, and max is exclusive. A 1/16
+  voxel at the origin is `0,0,0, 1,1,1`. A box can span more than one block, and `TileBuilder.splitByBlock()` splits
+  each box at block boundaries.
+- `rgb` is packed `0xRRGGBB`, the layout of `ColorUtils.RGBToInt`. The colour doesn't have an alpha channel.
+- `TileBuilder.makeTile()` builds an untinted `LittleTileBlock` for `rgb == -1` (`ModelFile.UNCOLORED`). For another
+  value, `makeTile()` builds a `LittleTileBlockColored`, except for `0xFFFFFF` under **Converter constraints**.
 
 ## `blocks` and `palette`
 
 Stride 4: `x, y, z, paletteIndex`.
 
-A voxel that fills a whole block cell does not need to be a tile. Emitting it as an
-ordinary block instead drops the tile entity entirely, and a model voxelized at one block
-per cell (`--pitch 16`) becomes a plain build with no LittleTiles cost at all.
+When `obj2lt convert` runs with `--blocks`, the converter writes the block cells that the model fills to `blocks`. The
+mod places each entry as an ordinary block without a tile entity.
 
-- Coordinates are in **whole blocks**, absolute relative to the model's minimum corner —
-  *not* LittleTiles units. Block cell `(1,2,3)` is units `16..32, 32..48, 48..64`.
-- `paletteIndex` indexes `palette`. Entries are `"<registry name>:<meta>"`; the metadata
-  is split off the **last** colon, since registry names contain one themselves.
-- `paletteRgb` is advisory. The mod resolves blocks by name and ignores it; it exists so
-  `obj2lt inspect` and `--preview` can draw a file whose palette is not on this machine.
-- An entry that does not resolve in the running pack is **skipped and counted**, not
-  fatal — a palette built for another modpack should still place what it can.
-- **Blueprints cannot carry these.** `/ltimport give` and `chest` build LittleTiles
-  recipe items, which hold tiles only; the mod warns and drops them. `/ltimport place`
-  writes both layers.
+- Coordinates are in whole blocks from the minimum corner of the model. Block cell `(1,2,3)` covers units `16..32,
+  32..48, 48..64`.
+- `paletteIndex` is an index into `palette`. Each palette entry is `"<registry name>:<meta>"`. A registry name has a
+  colon too, so `TileBuilder.resolvePalette()` splits the metadata off at the last colon.
+- `paletteRgb` has one colour for each palette entry. The mod resolves blocks by name and doesn't read `paletteRgb`.
+  `obj2lt inspect` and `--preview` read `paletteRgb` to draw a file whose palette blocks aren't on the machine.
+- `/ltimport place` skips each block whose palette entry isn't registered in the running pack, places the rest, and
+  prints a warning with the number of skipped blocks.
+- A LittleTiles blueprint item has tiles only, so `/ltimport give` and `/ltimport chest` warn and leave the block layer
+  out. `/ltimport place` writes both layers.
+
+`converter/palettes/vanilla_1710.json` has the full opaque cubes of 1.7.10. `palettes/make_vanilla_palette.py` takes
+the colour of each block from the mean of the side texture in a 1.7.10 `client.jar`. The palette leaves out grass,
+leaves, and vines, because Minecraft tints their greyscale textures by biome. To build the palette again:
+
+```sh
+cd converter && .venv/bin/python palettes/make_vanilla_palette.py path/to/client.jar -o palettes/vanilla_1710.json
+```
 
 ## `shapes`
 
 Stride 17: `boxIndex, shapeId, originX, originY, originZ, sizeX, sizeY, sizeZ, m00 … m22`.
 
-A box named by a shape record is **carved** rather than left a full cube — LittleTiles calls
-this a cutout, and the box's only job is to select which slice of the shape this tile shows.
+The box of a shape record is a cutout, the LittleTiles term for a tile carved into a slope. LittleTiles renders the part
+of the shape inside the box.
 
-- `boxIndex` is a 0-based *record* index into `boxes`, not an int offset. The box supplies the
-  geometry bounds and the colour; the shape record adds the carve. At most one shape per box.
-- `shapeId` is a **converter-owned symbolic id, never the LittleTiles enum ordinal**:
-  `0 SLOPE, 1 SLOPE_TRIANGLE, 2 SLOPE_TRIANGLE_ALT, 3 SLOPE_TRIANGLE_CORNER,
-  4 SLOPE_OUTER_CORNER, 5 SLOPE_INNER_CORNER`, with `6 SLOPE_CONCAVE, 7 SLOPE_CONVEX,
-  8 PILLAR` reserved and unemitted. `ShapeCatalog` maps it to `LittleTileShapeMode` **by
-  name**, so a renumbered enum cannot silently change what a file means, and a file needing a
-  shape this LittleTiles build lacks fails at read time naming the shape rather than placing
-  something else. Only 1.6.37+ has the corner shapes; 1.6.31 has `SLOPE`.
-- `origin` is the shape's minimum corner in **absolute LittleTiles units, the same frame as
-  `boxes`**, and `size` is its extent. `size` **may exceed 16**: that is what makes one
-  logical ramp span several blocks and keep its real pitch instead of being forced to 45°.
-  Every box must satisfy `box ⊆ [origin, origin + size)` on all three axes — a box reaching
-  outside the extent renders a wedge smaller than its own selection and collision box.
-- **Many boxes normally share one identical `(shapeId, origin, size, rotation)`.** That is how
-  a ramp costs a tile only in the cells its surface actually crosses.
-- `m00 … m22` is a **row-major** integer rotation, orthogonal with `det = +1`, acting as
-  `world = M · base` — so column *j* is the world image of the base shape's axis *j*, matching
-  `Triangle3d.rotateVector`.
+- `boxIndex` is a 0-based record index into `boxes`, and isn't an int offset. The bounds and colour of the tile come
+  from the box, and the carve comes from the shape record. A box has at most one shape.
+- `shapeId` is the converter's id: `0 SLOPE, 1 SLOPE_TRIANGLE, 2 SLOPE_TRIANGLE_ALT, 3 SLOPE_TRIANGLE_CORNER, 4
+  SLOPE_OUTER_CORNER, 5 SLOPE_INNER_CORNER`. `ShapeCatalog` maps the id to the `LittleTileShapeMode` constant,
+  so the meaning of a file stays the same when LittleTiles renumbers the enum. `ModelFile.read()` rejects a file with a
+  shape id outside 0 to 5.
+- `origin` is the minimum corner of the shape in LittleTiles units. `origin` and `boxes` share one frame. `size` is the
+  extent of the shape, and can exceed 16. One ramp can then span several blocks at the real pitch of the ramp.
+- LittleTiles renders a box outside the shape extent as a wedge smaller than the selection and collision box of the
+  tile, so `ModelFile.read()` rejects a box that doesn't lie inside `[origin, origin + size)` on all three axes.
+- Many boxes can share one `(shapeId, origin, size, rotation)`. The converter then writes a tile only in the cells that
+  the ramp surface crosses.
+- `m00 … m22` is a row-major integer rotation with `det = +1`, applied as `world = M · base`. Column *j* is the world
+  image of axis *j* of the base shape. This convention matches `Triangle3d.rotateVector`.
 
-### Why a matrix and not an orientation id
+### Rotation matrix
 
-`LittleTileCutoutInfo.orientation` is an index into `OrientationMapper.ORIENTATIONS`, a list
-built at class-init from a `rotateX/rotateY/rotateZ` triple loop and numbered in first-seen
-order. Those ids are an artefact of that loop, are documented nowhere, and the class lives in
-a `client.` package. Writing them from Python would hard-code a private implementation detail
-of the mod this format exists to be independent of. A matrix is self-describing and
-machine-checkable, and `Orientation.idFor` does the lookup once on the Java side against a
-table checked in at `mod/tools/orientations.txt` — generated by `mod/tools/OrientationDump.java`
-and verified byte-identical between LittleTiles 1.6.31 and 1.6.37. `Orientation.selfCheck`
-re-derives all 24 through `OrientationMapper` at mod init and fails startup on divergence.
+`LittleTileCutoutInfo.orientation` is an index into the orientation list of `OrientationMapper`. LittleTiles builds the
+list at class load from a loop over `rotateX`, `rotateY`, and `rotateZ`, and numbers the 24 rotations in first-seen
+order. LittleTiles then adds the 24 mirrored orientations, and the list has 48 ids. The ids aren't in the LittleTiles
+documentation.
 
-### Fields deliberately absent
+A shape record has the matrix in place of the id. `Orientation.idFor()` gets the id from `OrientationMapper.toId()`.
+A matrix with `det = -1` is a mirrored orientation. `ModelFile.read()` rejects such a matrix, so a model uses ids 0 to 23.
+`mod/tools/OrientationDump.java` writes `mod/tools/orientations.txt`, and `obj2lt.orientations` of the converter has a
+copy of the 24 rotations in that file.
 
-`negX/negY/negZ`, `thickness`, `faceStart` and `faceEnd` are read only by
-`Mesh3dUtil.createWallMesh`, i.e. by `PILLAR`. The converter never emits a pillar, so
-`ShapeCatalog.cutout` sets them to `false`/`0`/`UNKNOWN` and the format does not carry them.
-Note that `LittleTileCutoutInfo`'s no-arg constructor leaves `type` and `pos` **null** and its
-`writeToNBT` dereferences both, so every field has to be assigned explicitly.
+### Pillar fields
 
-## Constraints the converter must honour
+The format doesn't have `negX`, `negY`, `negZ`, `thickness`, `faceStart`, and `faceEnd`. Only
+`Mesh3dUtil.createWallMesh()` of LittleTiles reads these fields. `createWallMesh()` builds the `PILLAR` shape, and the
+converter doesn't write a pillar. `ShapeCatalog.makeCutout()` doesn't set these fields, and
+`new LittleTileCutoutInfo()` leaves the fields at `false`, `0`, and `ForgeDirection.UNKNOWN`.
 
-- **Never emit `0xFFFFFF`.** `ColorUtils.WHITE` is a sentinel:
-  `LittleTileBlockColored.setColor` strips the tint back to a plain tile when it sees it,
-  and `ExtendedRenderBlocks` falls through to the block's own `colorMultiplier`. The
-  converter clamps white to `0xFEFEFE`.
-- **`max > min` on every axis.** `LittleTileBox.isValidBox` rejects degenerate boxes.
-- **`block` must resolve to a non-air block.** `LittleTileBlock.loadTileExtra` throws
-  `IllegalArgumentException` on air or an unknown name, which drops the tile and spams
-  the log.
-- **Boxes must not overlap.** `TileEntityLittleTiles.isSpaceForLittleTile` would reject
-  them. The greedy merger produces a disjoint set by construction; `expand_boxes` in the
-  test suite asserts it.
+## Converter constraints
 
----
+- **Don't write `0xFFFFFF`.** `LittleTileBlockColored.setColor()` treats `ColorUtils.WHITE` (`0xFFFFFF`) as no tint, and
+  `TileBuilder.makeTile()` builds an untinted tile for that value. `colorize.py` replaces `0xFFFFFF` with `0xFEFEFE`.
+- **`max > min` on each axis.** `TileBuilder.makeTile()` throws `IllegalArgumentException` on a box that fails
+  `LittleTileBox.isValidBox()`.
+- **`block` names a registered non-air block.** `TileBuilder.resolveBlock()` throws `IllegalArgumentException` on air or
+  an unknown name, before the mod builds a tile. LittleTiles 1.6.67 loads a saved tile with an unknown or air block as a
+  missing-block tile.
+- **Boxes don't overlap.** `expand_boxes()` in `obj2lt.merge` raises on an overlap, and the converter tests call
+  `expand_boxes()` on the converter output.
 
-# LittleTiles data the mod writes
+## Tiles from the mod
 
-Notes from reading the GTNH fork (tag `1.6.31`), kept here so the Java side is auditable.
+The mod builds LittleTiles tiles from `boxes` and `shapes` on two paths, direct placement and blueprint items.[^lt]
 
-## Cutouts, and how a shape is split across blocks
+### Shape split across blocks
 
-`Mesh3dUtil.createMesh` builds a shape by
+`Mesh3dUtil.createMesh()` builds a cutout in this order:
 
 ```
-unit shape -> translate(-1/2) -> rotate(orientation) -> translate(+1/2)
-           -> scale(size/16)  -> translate(pos/16)   -> translate(boxMin/16)
-           -> clip by the six planes of the tile's LittleTileBox
+template shape -> rotate(orientation) -> scale(size) -> translate(pos + boxMin)
+               -> clip by the six planes of the tile's LittleTileBox
 ```
 
-Two things follow. **Rotation precedes the anisotropic scale**, so the 24 orientations are not
-redundant relabellings of each other — the same ordinal at a different orientation is a
-different family of solid. And **the box only clips**: the geometry comes entirely from
-`(type, size, pos, orientation)`, so N tiles in N blocks carrying one cutout with per-block
-`pos` render exactly the union of shape ∩ box.
+The rotation comes before the scale. When `size` differs between two axes, two orientations of one shape are two
+different solids. `createMesh()` uses the box only to clip the shape. The geometry comes from `type`, `size`, `pos`, and
+`orientation`, so LittleTiles renders N tiles in N blocks with one cutout and a `pos` for each block as the union of
+shape ∩ box.
 
-`pos` is the shape's minimum corner relative to **this tile's box minimum corner**, and is
-negative for every fragment after the first. `TileBuilder.splitByBlock` clips the box at block
-boundaries exactly as it always did and **never clips the cutout** — only `pos` shifts:
+`pos` is the minimum corner of the shape relative to the minimum corner of the tile's box. `pos` is negative on the run
+axis for each fragment after the first. `TileBuilder.splitByBlock()` clips the box at block boundaries and doesn't clip
+the cutout. `TileBuilder.buildCutout()` shifts `pos`:
 
 ```
 pos = shapeOrigin - (blockIndex * 16 + localBoxMin)
 ```
 
-which is `LittleTilePlacementPlan.getCutoutInfoCurrent` with the placement origin cancelled out.
+`TileBuilder.writeBlueprintTag()` writes another `pos` for a blueprint. LittleTiles splits a blueprint by block when a player
+places the blueprint, and `LittleTilePlacementPlan.getCutoutInfoCurrent()` shifts `pos` for each block. So
+`writeBlueprintTag()` writes the unsplit offset relative to the clipped box. When `writeBlueprintTag()` also split the shape by
+block, LittleTiles would shift `pos` twice.
 
-The blueprint path needs a *different* `pos`. LittleTiles does its own per-block split when a
-blueprint is placed, so `TileBuilder.blueprintTag` carries the **unsplit** offset relative to
-the clipped box. Pre-splitting there as well would apply the shift twice.
-
-Measured, on a `size = (16,16,48)` SLOPE at orientation 0 spanning three blocks — the
-`obj2lt debug-slope` default — read back through `Mesh3dUtil` after a server restart:
+`obj2lt debug-slope` writes a `size = (16,16,48)` SLOPE at orientation 0 across three blocks. These are the expected
+values of the three blocks in `Mesh3dUtil`:
 
 | block | `pos` | mesh Y bounds | volume |
 | --- | --- | --- | --- |
-| 0,0,0 | `0,0,0` | 0.000 – 1.000 | 0.8333 |
-| 0,0,1 | `0,0,-16` | 0.000 – 0.667 | 0.5000 |
-| 0,0,2 | `0,0,-32` | 0.000 – 0.333 | 0.1667 |
+| 0,0,0 | `0,0,0` | 0.000 to 1.000 | 0.8333 |
+| 0,0,1 | `0,0,-16` | 0.000 to 0.667 | 0.5000 |
+| 0,0,2 | `0,0,-32` | 0.000 to 0.333 | 0.1667 |
 
-Total 1.5000, exactly half of three blocks, and each block's upper bound is the next one's
-starting height — one continuous plane, not three wedges. If `size` were being clamped to a
-block, all three would read 0.5.
+The volumes add to 1.5 blocks, and the slope is one plane across the three blocks. When the volume in each block is 0.5,
+the mod has clamped `size` to one block.
 
-## Direct placement (`/ltimport place`)
+### Direct placement
 
-`TileEntityLittleTiles` NBT is `tilesCount` (TAG_Int) plus `t0`..`tN-1` compounds. Box
-coordinates there are **local to the block**, in `0..16`. The mod does the splitting
-itself in `TileBuilder.splitByBlock` and then hands `LittleTile` objects to
-`TileEntityLittleTiles.setTiles`, so it never writes these keys by hand.
+`/ltimport place` and `/ltimport batch` split the boxes in `TileBuilder.splitByBlock()`. Each fragment has box
+coordinates in `0..16` local to the block. The mod passes the `LittleTile` objects to
+`TileEntityLittleTiles.setTiles()`, and doesn't write tile-entity NBT keys.
 
-## Blueprint items (`/ltimport give` / `chest`)
+### Blueprint items
 
-`littletiles:multiTiles` stack tag, per `ItemRecipe.saveTiles`:
+`TileBuilder.writeBlueprintTag()` writes the `littletiles:multiTiles` stack tag:
 
 ```
 tiles  : TAG_Int   N
-tile0  : TAG_Compound { ...tile keys..., bBoxminX .. bBoxmaxZ }
+tile0  : TAG_Compound { ...tile keys... }
 ...
 ```
 
-Each entry carries the box **twice**:
+`LittleTile.saveTile()` writes the tile keys, such as `tID`, `bSize`, `bBox0minX` to `bBox0maxZ`, `cVec*`, `block`,
+`meta`, `color`, and the cutout keys. When the item is in an inventory, the LittleTiles 1.6.67 server rewrites a stack in this layout into a `tileData` byte array.
 
-- `bBoxminX/minY/minZ/maxX/maxY/maxZ` (unindexed) — read by
-  `LittleTilePreview.getPreviewFromNBT` to build the preview that drives placement.
-- `bBox0minX/...` plus `tID`, `block`, `meta`, `bSize`, `cVec*`, and `color` — written by
-  `LittleTile.saveTile`, used to build the tile that actually gets created.
+Root `x`, `y`, and `z` must be absent. `ItemRecipe` treats a stack with `x` as a selection in progress.
 
-Both are load-bearing and must agree.
-
-Root `x`/`y`/`z` **must be absent**: `ItemRecipe` treats their presence as "the user has
-clicked the first corner but not the second", i.e. a half-finished selection rather than
-a finished blueprint.
-
-`structure` is deliberately omitted. Setting it marks every tile as a structure member,
-which inflates the NBT and makes `LittleStructure.checkForStructure` do a cross-block
-tile-entity lookup per tile on load.
-
-### The 7-block piece limit
-
-`PlacementHelper.getInternalOffset` and `PlacementHelper.getSize` do:
-
-```java
-byte minX = LittleTile.maxPos;
-minX = (byte) Math.min(minX, tile.box.minX);
-```
-
-`LittleTileBox`'s fields are `int`, but the placement offset math truncates them to a
-**signed byte**. Any blueprint with a coordinate above 127 — i.e. wider than 7.94 blocks
-on any axis — computes a garbage offset and lands in the wrong place.
-
-`TileBuilder.MAX_PIECE_UNITS` caps pieces at `7 * 16 = 112` units for that reason.
-Sneak-placing also avoids the bug: `PlacementHelper.getPreviewTiles` skips the offset
-entirely when `canPlaceNormal` is true, which is why `/ltimport give` tells you to sneak.
-
-This limit does not apply to `/ltimport place`, which bypasses the item path completely.
-
-### The 32k packet budget
-
-Placing a blueprint sends the **entire stack NBT from client to server**:
-
-```java
-// LittlePlacePacket.writeBytes
-ByteBufUtils.writeItemStack(buf, stack);
-```
-
-That rides a `C17PacketCustomPayload`, whose constructor throws outright:
-
-```
-java.lang.IllegalArgumentException: Payload may not be larger than 32k
-	at net.minecraft.network.play.client.C17PacketCustomPayload.<init>(C17PacketCustomPayload.java:39)
-	at cpw.mods.fml.common.network.internal.FMLProxyPacket.toC17Packet(FMLProxyPacket.java:129)
-```
-
-**This is not a dev-environment artifact.** GTNH's Hodgepodge does lift the equivalent
-limit, but only on `S3F` — server to client — via
-`MixinS3FPacketCustomPayload_LengthLimit`. There is no `C17` counterpart anywhere in the
-pack, so a large blueprint crashes on real GTNH exactly the same way.
-
-`ByteBufUtils.writeItemStack` routes through `PacketBuffer.writeNBTTagCompoundToBuffer`,
-which gzips, so the budget applies to the **compressed** size. Tile NBT compresses roughly
-tenfold.
-
-### The minimum-seeding bug
-
-`ItemRecipe.getSize` and `PlacementHelper.getInternalOffset` both start their minima at
-`LittleTile.maxPos`, which is **16**, not at a large sentinel:
-
-```java
-byte minX = LittleTile.maxPos;     // == 16
-...
-minX = (byte) Math.min(minX, tile.box.minX);
-```
-
-So a blueprint whose content never reaches below unit 16 on some axis gets that minimum
-clamped to 16, and both its reported size and its placement offset come out wrong.
-
-`TileBuilder.tighten` avoids this by shrinking every piece to the block-aligned bounding
-box of its own content before serialising. That guarantees each axis has content in its
-first block, i.e. a local minimum in `0..15`, which keeps both methods honest.
-`verifyblueprint` compares `ItemRecipe.getSize` against each piece's true extent and
-reports any disagreement as `size-overflowed`.
-
----
-
-`TileBuilder.MAX_PIECE_BYTES` is therefore the real constraint on piece size, not the
-block extent. `blueprintPieces` seeds a regular grid at the requested piece size, measures
-each piece's compressed NBT, and recursively halves any piece over budget along its
-longest axis — always on block boundaries, so every piece still lands on a whole-block
-offset. A single block cell that cannot fit is a hard error pointing at `/ltimport place`.
+[^lt]: The LittleTiles class and method names on this page are from LittleTiles 1.6.67.

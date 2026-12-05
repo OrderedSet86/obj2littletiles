@@ -8,10 +8,8 @@ import org.joml.Matrix3f;
  *
  * `LittleTileCutoutInfo.orientation` is an index into `OrientationMapper.ORIENTATIONS`, a list
  * built at class-init by a `rotateX/rotateY/rotateZ` triple loop and assigned ids in first-seen
- * order. Those ids are an artefact of that loop, they are undocumented, and the class lives in a
- * `client.` package — so neither the converter nor the dedicated server should be calling it.
- * Instead this dumps the mapping once, offline, and the result is checked in twice: as
- * `Orientation.TABLE` on the Java side and as `obj2lt.orientations` on the Python side.
+ * order. Those ids are an artefact of that loop, and they are undocumented. This dumps the mapping
+ * once, offline, and the result is checked in as `obj2lt.orientations` on the Python side.
  *
  * OrientationMapper's only dependencies are the JDK and JOML, so this needs no Minecraft:
  *

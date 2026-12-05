@@ -123,7 +123,7 @@ EOF
         timeout $(( WARMUP + MEASURE + 300 )) \
             ./gradlew runClient --offline --console=plain -PltJar="$2" > "$log" 2>&1
     fi
-    grep -E 'ltbench\] (IMPLAUSIBLE|[a-z])' "$log" | tail -3 | sed 's/^.*ltbench\]/    /'
+    grep -E '\[obj2lt\]: ltbench\.(implausible|warmup_ceiling|row|no_frames)' "$log" | tail -3 | sed 's/^.*\[obj2lt\]: /    /'
 }
 
 echo "mode=$([ "$HEADLESS" = 1 ] && echo headless-gamescope || echo windowed)  ${RES_W}x${RES_H}"
