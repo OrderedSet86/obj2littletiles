@@ -18,7 +18,7 @@ Two halves:
   or vertex colours, greedy-merges the voxels into as few boxes as possible, and writes a
   `.ltmodel` file.
 - **`mod/`** — a small 1.7.10 Forge mod that reads `.ltmodel` files and adds `/ltimport`
-  to place them in the world or hand you blueprint items.
+  to place them in the world, hand you blueprint items, or write a Schematica schematic.
 
 `examples/tree.ltmodel` is a finished file, so the mod half can be tried without installing the
 converter at all: drop it in `config/obj2littletiles/` and `/ltimport place tree`.
@@ -103,6 +103,7 @@ Copy the `.ltmodel` into `<instance>/config/obj2littletiles/`, then run `/ltimpo
 /ltimport place <name> [x y z] rx=90 ry=180 rz=0    rotate in quarter turns
 /ltimport give <name> [pieceBlocks] blueprint items into your inventory
 /ltimport chest <name> [pieceBlocks] blueprint items into the container you're looking at
+/ltimport schematic <name> [rx= ry= rz=]  write schematics/<name>.schematic for Schematica
 /ltimport shapes <name> [rx= ry= rz=]  list a model's slopes without touching the world
 /ltimport verify <name> <x> <y> <z>  read the placed tiles back and diff against the file
 /ltimport verify <name> <x> <y> <z> strict   also measure each slope's real mesh
@@ -113,6 +114,22 @@ The minimum corner of the model lands on the origin block, and the model extends
 command doesn't have coordinates, `place` uses the block above the block you aim at, so the model stands upright on whichever face you
 click. When you aim at a replaceable block, such as tall grass or a snow layer, `place` uses that block, so the model
 sits on the ground.
+
+## Schematica export
+
+`/ltimport schematic <name>` writes a model to `schematics/<name>.schematic` in the game directory, the default folder
+of Schematica. The file has the tiles, the slopes, and the plain blocks of the model. The command doesn't change the
+world, and doesn't need Schematica.
+
+- On a dedicated server, the file goes to the `schematics` folder of the server. Copy the file to the client to load it.
+- The command doesn't overwrite a file. Move or delete the old schematic first.
+- The command skips each plain block that isn't registered in the pack, and prints a warning with the number of skipped
+  blocks.
+- A schematic holds up to 256 blocks of height, the world height. The width and the length can be up to 32,767 blocks,
+  and the whole box up to about 2.1 billion blocks. The export takes about 2.6 KB of memory for each tile, and 2 bytes
+  for each block of the box, air too.
+- The block ids in the file are numbers for this file only, and Schematica finds each block by name. A program that
+  doesn't read the `SchematicaMapping` tag shows wrong blocks.
 
 ## Rotation
 
@@ -126,7 +143,8 @@ Boxes sit on a fixed 1/16 grid, so `place` turns in quarter turns only. For anot
 converter. The converter rotates the mesh before voxelizing.
 
 `verify` takes the same `rx=`, `ry=`, and `rz=`. `place` doesn't save the facing of the player, so `verify` doesn't
-apply the automatic facing.
+apply the automatic facing. `schematic` doesn't apply the automatic facing either, so the file doesn't depend on where
+the player looks.
 
 ## Limits
 
@@ -252,5 +270,5 @@ dithering adds tiles back. Pass `--dither` when bands of colour appear on a mode
 
 ## Tests
 
-`cd converter && .venv/bin/python -m pytest` runs the converter tests. The tests are listed in
-[docs/SLOPES.md](docs/SLOPES.md#tests).
+`cd mod && ./gradlew test` runs the mod tests, and `cd converter && .venv/bin/python -m pytest` runs the
+converter tests. [docs/SLOPES.md](docs/SLOPES.md#tests) has more about the tests.

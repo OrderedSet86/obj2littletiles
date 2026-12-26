@@ -21,6 +21,8 @@ import net.minecraft.command.ICommandSender;
 import net.minecraft.command.WrongUsageException;
 import net.minecraft.entity.player.EntityPlayerMP;
 import net.minecraft.inventory.IInventory;
+import net.minecraft.nbt.NBTTagCompound;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.util.ChatComponentText;
 import net.minecraft.util.EnumChatFormatting;
@@ -53,6 +55,7 @@ import com.google.common.collect.ImmutableMap;
  * /ltimport place tree
  * /ltimport place tree 100 64 -200 ry=90
  * /ltimport batch scene go at=500,70,500
+ * /ltimport schematic tree ry=90
  * /ltimport give tree 6
  * /ltimport verify tree 100 64 -200 strict
  * </pre>
@@ -62,7 +65,7 @@ public class CommandLTImport extends CommandBase {
     private static final int DEFAULT_PIECE_BLOCKS = 4;
     private static final double REACH_BLOCKS = 128.0;
     private static final List<String> SUBCOMMANDS = ImmutableList
-        .of("list", "place", "batch", "give", "chest", "shapes", "dumpmesh", "verify", "verifyblueprint");
+        .of("list", "place", "batch", "schematic", "give", "chest", "shapes", "dumpmesh", "verify", "verifyblueprint");
 
     @Override
     public String getCommandName() {
@@ -103,6 +106,7 @@ public class CommandLTImport extends CommandBase {
                 case "give" -> doGive(sender, args, false);
                 case "chest" -> doGive(sender, args, true);
                 case "batch" -> doBatch(sender, args);
+                case "schematic" -> doSchematic(sender, args);
                 case "shapes" -> doShapes(sender, args);
                 case "dumpmesh" -> doDumpMesh(sender, args);
                 case "verify" -> doVerify(sender, args);
@@ -215,15 +219,10 @@ public class CommandLTImport extends CommandBase {
                 continue;
             }
 
-            List<LittleTile> placed = TileBuilder.buildTiles(cell, block, model);
-            for (LittleTile tile : placed) {
-                tile.te = littleTiles;
-            }
-            littleTiles.setTiles(new ArrayList<LittleTile>(placed));
+            tiles += fillTileEntity(littleTiles, cell, block, model);
             littleTiles.updateTiles();
             world.markBlockForUpdate(pos.x(), pos.y(), pos.z());
 
-            tiles += placed.size();
             tileBlocks++;
         }
 
@@ -249,6 +248,17 @@ public class CommandLTImport extends CommandBase {
         return new PlaceResult(tiles, tileBlocks, outOfRange, noTileEntity, plainBlocks, unresolvedPalette);
     }
 
+    /** Return the number of tiles in {@code cell}. */
+    private static int fillTileEntity(TileEntityLittleTiles littleTiles, TileBuilder.BlockCell cell, Block block,
+        ModelFile model) {
+        List<LittleTile> tiles = TileBuilder.buildTiles(cell, block, model);
+        for (LittleTile tile : tiles) {
+            tile.te = littleTiles;
+        }
+        littleTiles.setTiles(tiles);
+        return tiles.size();
+    }
+
     private static boolean isOutsideWorldHeight(World world, int y) {
         return y < 0 || y >= world.getHeight();
     }
@@ -262,6 +272,94 @@ public class CommandLTImport extends CommandBase {
         if (world.getChunkProvider() instanceof ChunkProviderServer provider) {
             provider.loadChunk(pos.x() >> 4, pos.z() >> 4);
         }
+    }
+
+    private void doSchematic(ICommandSender sender, String[] args) throws Exception {
+        if (args.length < 2) throw new WrongUsageException("/ltimport schematic <name> [rx=deg] [ry=deg] [rz=deg]");
+
+        ModelFile model = ModelFile.read(args[1])
+            .rotated(
+                CommandArguments.parse(args, 2)
+                    .explicitRotation());
+
+        // ModelFile.read() rejects a name with a path separator. The name inside the model file isn't checked, so the
+        // schematic has the name of the model file.
+        String name = args[1].endsWith(ModelFile.EXTENSION)
+            ? args[1].substring(0, args[1].length() - ModelFile.EXTENSION.length())
+            : args[1];
+        // the default directory of Schematica
+        Path directory = MinecraftServer.getServer()
+            .getFile("schematics")
+            .toPath();
+        Path file = directory.resolve(name + SchematicFile.EXTENSION);
+        if (Files.exists(file)) {
+            error(sender, "schematics/" + file.getFileName() + " exists. Move or delete the file first.");
+            return;
+        }
+
+        SchematicFile schematic = new SchematicFile(
+            TileBuilder.blocksAcross(model.sizeX),
+            TileBuilder.blocksAcross(model.sizeY),
+            TileBuilder.blocksAcross(model.sizeZ));
+        PlaceResult result = fillSchematic(schematic, model);
+        Files.createDirectories(directory);
+        schematic.write(file);
+
+        info(
+            sender,
+            String.format(
+                "Wrote schematics/%s: %d boxes -> %d tiles across %d blocks, plus %d plain block(s).",
+                file.getFileName(),
+                model.boxCount(),
+                result.tiles(),
+                result.tileBlocks(),
+                result.plainBlocks()));
+        warnSkippedBlocks(sender, result);
+    }
+
+    private static PlaceResult fillSchematic(SchematicFile schematic, ModelFile model) {
+        Block block = TileBuilder.resolveBlock(model);
+        int tiles = 0;
+        int tileBlocks = 0;
+        int plainBlocks = 0;
+        int unresolvedPalette = 0;
+
+        TileBuilder.PaletteEntry[] palette = TileBuilder.resolvePalette(model);
+        int[] blockCells = model.blockCells;
+        for (int i = 0; i < blockCells.length; i += ModelFile.BLOCK_STRIDE) {
+            TileBuilder.PaletteEntry entry = palette[blockCells[i + ModelFile.BLOCK_PALETTE_INDEX]];
+            if (entry == null) {
+                unresolvedPalette++;
+                continue;
+            }
+            schematic.setBlock(
+                blockCells[i],
+                blockCells[i + 1],
+                blockCells[i + 2],
+                Block.blockRegistry.getNameForObject(entry.block()),
+                entry.meta());
+            plainBlocks++;
+        }
+
+        String tileBlockName = Block.blockRegistry.getNameForObject(LittleTiles.blockTile);
+        for (TileBuilder.BlockCell cell : TileBuilder.splitByBlock(model)) {
+            // in placeModel() a plain block replaces the tiles of the same cell
+            if (!schematic.isAir(cell.x, cell.y, cell.z)) continue;
+
+            TileEntityLittleTiles littleTiles = new TileEntityLittleTiles();
+            littleTiles.xCoord = cell.x;
+            littleTiles.yCoord = cell.y;
+            littleTiles.zCoord = cell.z;
+            tiles += fillTileEntity(littleTiles, cell, block, model);
+            tileBlocks++;
+
+            NBTTagCompound tag = new NBTTagCompound();
+            littleTiles.writeToNBT(tag);
+            schematic.setBlock(cell.x, cell.y, cell.z, tileBlockName, 0);
+            schematic.addTileEntity(tag);
+        }
+
+        return new PlaceResult(tiles, tileBlocks, 0, 0, plainBlocks, unresolvedPalette);
     }
 
     private void doBatch(ICommandSender sender, String[] args) throws Exception {
