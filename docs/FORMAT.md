@@ -52,7 +52,7 @@ mod places each entry as an ordinary block without a tile entity.
 - `/ltimport place` skips each block whose palette entry isn't registered in the running pack, places the rest, and
   prints a warning with the number of skipped blocks.
 - A LittleTiles blueprint item has tiles only, so `/ltimport give` and `/ltimport chest` warn and leave the block layer
-  out. `/ltimport place` writes both layers.
+  out. `/ltimport place` and `/ltimport schematic` write both layers.
 
 `converter/palettes/vanilla_1710.json` has the full opaque cubes of 1.7.10. `palettes/make_vanilla_palette.py` takes
 the colour of each block from the mean of the side texture in a 1.7.10 `client.jar`. The palette leaves out grass,
@@ -117,7 +117,8 @@ converter doesn't write a pillar. `ShapeCatalog.makeCutout()` doesn't set these 
 
 ## Tiles from the mod
 
-The mod builds LittleTiles tiles from `boxes` and `shapes` on two paths, direct placement and blueprint items.[^lt]
+The mod builds LittleTiles tiles from `boxes` and `shapes` on three paths: direct placement, blueprint items, and
+schematics.[^lt]
 
 ### Shape split across blocks
 
@@ -178,5 +179,21 @@ tile0  : TAG_Compound { ...tile keys... }
 `meta`, `color`, and the cutout keys. When the item is in an inventory, the LittleTiles 1.6.67 server rewrites a stack in this layout into a `tileData` byte array.
 
 Root `x`, `y`, and `z` must be absent. `ItemRecipe` treats a stack with `x` as a selection in progress.
+
+### Schematics
+
+`/ltimport schematic` splits the boxes and builds the tiles in the same way as direct placement, but the tile entities
+aren't in a world. `TileEntityLittleTiles.writeToNBT()` writes the tile-entity NBT, with `x`, `y`, and `z` relative to
+the minimum corner of the model. `SchematicFile` writes the tile entities and the block layer in the `Alpha` format of
+Schematica:
+
+- The index of a block in `Blocks` and `Data` is `x + (y * Length + z) * Width`.
+- The block ids count from 1 in the order of use, and `SchematicaMapping` maps each block name to the id. A GTNH id can
+  be over 4095, and older versions of Schematica read only 12 bits. Ids that count from 1 fit 12 bits, so each version
+  gets the right blocks.
+- `AddBlocks` has bits 8 to 11 of each id, two ids to a byte, with the even index in the high half. The file has
+  `AddBlocks` only when an id is over 255.
+- `SchematicaDataHigh` has bits 8 to 15 of the metadata. The file has `SchematicaDataHigh` only when a palette entry has
+  metadata over 255. Schematica 1.12.7 keeps only the low 4 bits of the metadata.
 
 [^lt]: The LittleTiles class and method names on this page are from LittleTiles 1.6.67.

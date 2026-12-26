@@ -53,4 +53,6 @@ dependencies {
     // Vanilla RegionFile.write() returns without a write for a chunk of 256 sectors or more. 256 sectors are 1 MiB of
     // compressed data, and a chunk of a tile-heavy model can reach that size. Hodgepodge patches RegionFile to lift the limit.
     devOnlyNonPublishable("com.github.GTNewHorizons:Hodgepodge:2.7.227:dev")
+
+    testImplementation("junit:junit:4.13.2")
 }
